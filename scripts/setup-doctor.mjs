@@ -57,7 +57,9 @@ export function classifyNodeVersion(version = process.versions.node) {
   if (major === 24 && atLeast24Floor) {
     return { level: 'ok', summary: 'supported LTS and calibrated for release gates' };
   }
-  if (major === 26) return { level: 'ok', summary: 'supported runtime' };
+  if (major === 26) {
+    return { level: 'ok', summary: 'supported LTS and calibrated for release gates' };
+  }
   if (major === 25) {
     return { level: 'warn', summary: 'usable but EOL; allocation benchmarks will be skipped' };
   }

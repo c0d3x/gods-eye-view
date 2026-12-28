@@ -127,7 +127,7 @@ Version 8.2 fixes the launcher installation issue;
 Use **Node.js 24.x (24.22.1 or later) or 26.x (26.12.1 or later)** with
 **pnpm 11** (for example
 `npm install --global pnpm@11`; pnpm then switches to the version the project
-pins). Version managers that read `.node-version` take Node 24.22.1 from it.
+pins). Version managers that read `.node-version` take Node 26.15.1 from it.
 The setup doctor warns about Node 25, which is end-of-life.
 
 ```bash

@@ -76,7 +76,7 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   `package.json`, whether `ws` loads, whether the dev server's port is free,
   Lefthook's Git hook, Chrome for the QA scripts, and the OpenSky settings.
   It lists the optional TfL app key too, and a `.node-version` file names
-  Node 24.22.1 for version managers.
+  Node 26.15.1 for version managers.
 
 - `pnpm run qa:setup` downloads Puppeteer's Chrome for Testing for the QA
   harnesses, `pnpm run test:track` and `tools/cesium-render.mjs`.
@@ -150,7 +150,7 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   macOS Keychain through one table of items, in `scripts/lib/credentials.mjs`,
   and the launcher now reads the Mapillary token from it too.
 
-- CI runs on pnpm, lints with Biome, measures coverage on Node 24, runs the
+- CI runs on pnpm, lints with Biome, measures coverage on Node 26, runs the
   allocation budgets in a job of their own and can be run by hand. Upstream's
   Street Level browser gate runs as well. The Release, CodeQL, Scorecard,
   dependency-review and nightly QA workflows are the fork's again.
@@ -168,7 +168,9 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 
 - God's Eye View needs Node 24.22.1 or later on Node 24, or 26.12.1 or later
   on Node 26. `.node-version`, CI and the release and QA workflows use
-  24.22.1, and the setup doctor calls an older Node 24 too old. Electron moves
+  26.15.1, and CI also tests Node 24, which the Mac app's Electron runs on.
+  The allocation budgets hold unchanged on Node 26, so `pnpm test` runs them
+  there too. The setup doctor calls an older Node 24 too old. Electron moves
   to 44.8.0, ws to 8.22.0 and pnpm to 11.28.6, with minor and patch updates
   to the development tools.
 

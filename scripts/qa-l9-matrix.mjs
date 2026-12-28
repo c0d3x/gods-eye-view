@@ -133,7 +133,7 @@ const env = {
   //           check that depends on it FAILS rather than skipping
   //   null    deliberately not probed (--cheap)
   keys: {},
-  node24: null,      // { bin, label } for the calibrated allocation runtime
+  calibratedNode: null, // { bin, label } for the calibrated allocation runtime
   reachable: false,  // got ANY HTTP response (even a 500) — vs connection refused
   shellStatus: null, // the app shell's HTTP status, for the ENV-vs-FAIL split
   browserVersion: null,
@@ -239,11 +239,11 @@ function satisfiesEngines(version, range) {
  * re-resolve the interpreter from PATH and hand the gate a different Node than
  * the one the check believes it selected.
  * @param {string} version e.g. "v24.19.0"
- * @returns {boolean} true only for a parseable Node 24.
+ * @returns {boolean} true only for a parseable Node 24 or 26.
  */
 function isCalibratedAllocationRuntime(version) {
   const [maj] = String(version || '').trim().replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10));
-  return maj === 24;
+  return maj === 24 || maj === 26;
 }
 
 /**
@@ -546,7 +546,7 @@ const check = (spec) => { CHECKS.push(spec); };
 
 // ─── A · REPO GATES ───────────────────────────────────────────────────────
 check({
-  id: 'A1', group: 'A', desc: 'Node runtime satisfies package.json engines (allocation budgets are pinned to Node 24)',
+  id: 'A1', group: 'A', desc: 'Node runtime satisfies package.json engines (allocation budgets are pinned to Node 24 and 26)',
   run: async () => {
     const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8'));
     const range = pkg.engines?.node || '(unset)';
@@ -557,10 +557,10 @@ check({
     if (satisfied) return pass(`node ${process.versions.node} satisfies "${range}"`);
     // An off-range runtime is an environment problem, not a product defect —
     // but it silently disables the allocation gate, so say so loudly. A3 then
-    // runs that gate under a discovered Node 24.
-    return env.node24
-      ? skip(`node ${process.versions.node} is OUTSIDE "${range}"; A3 runs the allocation gate under ${env.node24.label}, but prefer running the whole L9 pass on Node 24`, 'ENV')
-      : fail(`node ${process.versions.node} is OUTSIDE "${range}" and no Node 24 runtime was found — the allocation gate cannot run at all`);
+    // runs that gate under a discovered Node 24 or 26.
+    return env.calibratedNode
+      ? skip(`node ${process.versions.node} is OUTSIDE "${range}"; A3 runs the allocation gate under ${env.calibratedNode.label}, but prefer running the whole L9 pass on Node 26`, 'ENV')
+      : fail(`node ${process.versions.node} is OUTSIDE "${range}" and no Node 24 or 26 runtime was found — the allocation gate cannot run at all`);
   },
 });
 
@@ -579,13 +579,13 @@ check({
 });
 
 check({
-  id: 'A3', group: 'A', desc: 'Allocation microbenchmarks actually EXECUTE (they silently skip off Node 24)',
+  id: 'A3', group: 'A', desc: 'Allocation microbenchmarks actually EXECUTE (they silently skip off Node 24 and 26)',
   run: async () => {
     // npm test prints "[unit] SKIPPED n allocation microbenchmarks" and still
-    // exits 0 when the runtime is not Node 24. A green suite is therefore NOT
-    // proof the gate ran. Force it, under Node 24 when one is discoverable.
+    // exits 0 when the runtime is not Node 24 or 26. A green suite is therefore NOT
+    // proof the gate ran. Force it, under Node 24 or 26 when one is discoverable.
     //
-    // ALWAYS invoke the Node 24 BINARY directly — never `npm test`. npm
+    // ALWAYS invoke that Node BINARY directly — never `npm test`. npm
     // re-resolves the interpreter from PATH and can land back on the system
     // Node even when THIS process is already 24: running the whole matrix under
     // `mise exec node@24.19.0 --`, the npm shell-out still re-execed system
@@ -597,10 +597,10 @@ check({
       const v = await sh(bin, ['--version'], { timeoutMs: 60000 });
       const version = (v.out || '').trim();
       if (!isCalibratedAllocationRuntime(version)) {
-        // run-unit-tests.mjs refuses to measure calibrated budgets off Node 24,
+        // run-unit-tests.mjs refuses to measure calibrated budgets off Node 24 and 26,
         // so a wrong binary means the gate never ran. That is this check failing
         // to establish its own claim — not evidence about the product.
-        return crash(`the runtime selected for the allocation gate (${label}) reports ${version || 'no parseable version'}, not Node 24 — the gate would refuse or silently skip, so this check verified nothing`);
+        return crash(`the runtime selected for the allocation gate (${label}) reports ${version || 'no parseable version'}, not Node 24 or 26 — the gate would refuse or silently skip, so this check verified nothing`);
       }
       const r = await sh(bin, [resolve(REPO_ROOT, 'scripts/run-unit-tests.mjs')], {
         timeoutMs: 600000, env: { GEV_REQUIRE_ALLOCATION_GATE: '1' },
@@ -610,10 +610,9 @@ check({
         : fail(`allocation gate failed under ${label} (${version}): ${tail(r.out) || tail(r.err)}`);
     };
 
-    const [maj] = process.versions.node.split('.').map(Number);
-    if (maj === 24) return runGate(process.execPath, 'this runtime');
-    if (env.node24) return runGate(env.node24.bin, env.node24.label);
-    return skip(`no Node 24 runtime found (running ${process.versions.node}); the gate SKIPS silently — install Node 24 and re-run`, 'OWNER-RUN');
+    if (isCalibratedAllocationRuntime(process.versions.node)) return runGate(process.execPath, 'this runtime');
+    if (env.calibratedNode) return runGate(env.calibratedNode.bin, env.calibratedNode.label);
+    return skip(`no Node 24 or 26 runtime found (running ${process.versions.node}); the gate SKIPS silently — install Node 26 and re-run`, 'OWNER-RUN');
   },
 });
 
@@ -1045,8 +1044,8 @@ check({
       }
       const body = r.text.slice(0, 400000);
       if (/\bsk-[A-Za-z0-9]{20,}/.test(body)) leaked.push(`${p}: sk- key`);
-      if (/AIza[0-9A-Za-z_\-]{30,}/.test(body)) leaked.push(`${p}: Google key`);
-      if (/(client_secret|api_?key|MAP_KEY)["']?\s*[:=]\s*["'][A-Za-z0-9_\-]{16,}/i.test(body)) leaked.push(`${p}: key-shaped assignment`);
+      if (/AIza[0-9A-Za-z_-]{30,}/.test(body)) leaked.push(`${p}: Google key`);
+      if (/(client_secret|api_?key|MAP_KEY)["']?\s*[:=]\s*["'][A-Za-z0-9_-]{16,}/i.test(body)) leaked.push(`${p}: key-shaped assignment`);
     }
     if (leaked.length) return fail(leaked.join('; '));
     if (unscannable.length) {
@@ -1874,8 +1873,8 @@ async function runBrowserGroup(record) {
     if (!inPageR.ok) return crash(`could not read browser state for the key-leak scan: ${inPageR.reason}`);
     const inPage = inPageR.value;
     if (/\bsk-[A-Za-z0-9]{20,}/.test(inPage.storage)) leaked.push('localStorage holds an sk- key');
-    if (/AIza[0-9A-Za-z_\-]{30,}/.test(inPage.storage)) leaked.push('localStorage holds a Google key');
-    const keyish = requestUrls.filter((u) => u.startsWith(APP_ORIGIN) && /[?&](key|api_?key|token|client_secret)=[A-Za-z0-9_\-]{12,}/i.test(u));
+    if (/AIza[0-9A-Za-z_-]{30,}/.test(inPage.storage)) leaked.push('localStorage holds a Google key');
+    const keyish = requestUrls.filter((u) => u.startsWith(APP_ORIGIN) && /[?&](key|api_?key|token|client_secret)=[A-Za-z0-9_-]{12,}/i.test(u));
     if (keyish.length) leaked.push(`${keyish.length} same-origin URL(s) carry a key query param: ${keyish[0].slice(0, 90)}`);
     return leaked.length === 0
       ? pass(`${requestUrls.length} requests + localStorage scanned, no credential material`)
@@ -2099,21 +2098,21 @@ async function preflight() {
     } catch { env.keys.OPENAI = 'error'; }
   }
 
-  // A Node 24 runtime for the allocation gate (mise/nvm), if one exists.
+  // A calibrated runtime for the allocation gate (mise/nvm), if one exists.
   const mise = await sh('mise', ['ls', 'node'], { timeoutMs: 20000 });
-  const m24 = /node\s+(24\.[0-9.]+)/.exec(mise.out || '');
-  if (m24) {
-    const where = await sh('mise', ['where', `node@${m24[1]}`], { timeoutMs: 20000 });
+  const calibrated = /node\s+(2[46]\.[0-9.]+)/.exec(mise.out || '');
+  if (calibrated) {
+    const where = await sh('mise', ['where', `node@${calibrated[1]}`], { timeoutMs: 20000 });
     const bin = resolve((where.out || '').trim(), 'bin', 'node');
-    if (existsSync(bin)) env.node24 = { bin, label: `mise node@${m24[1]}` };
+    if (existsSync(bin)) env.calibratedNode = { bin, label: `mise node@${calibrated[1]}` };
   }
-  if (!env.node24) {
+  if (!env.calibratedNode) {
     const nvmBin = resolve(process.env.HOME || '', '.nvm/versions/node');
     if (existsSync(nvmBin)) {
       const listed = await sh('ls', [nvmBin], { timeoutMs: 20000 });
-      const v24 = (listed.out || '').split('\n').map((s) => s.trim()).find((s) => /^v?24\./.test(s));
-      const bin = v24 ? resolve(nvmBin, v24, 'bin', 'node') : null;
-      if (bin && existsSync(bin)) env.node24 = { bin, label: `nvm ${v24}` };
+      const version = (listed.out || '').split('\n').map((s) => s.trim()).find((s) => /^v?2[46]\./.test(s));
+      const bin = version ? resolve(nvmBin, version, 'bin', 'node') : null;
+      if (bin && existsSync(bin)) env.calibratedNode = { bin, label: `nvm ${version}` };
     }
   }
 }
@@ -2144,7 +2143,7 @@ async function main() {
   if (env.shellStatus >= 400) {
     console.log(C.r(`  shell  : HTTP ${env.shellStatus} — the target is RESPONDING but erroring. Running the matrix anyway; this is a product failure, not an environment one.`));
   }
-  console.log(`  node   : ${process.versions.node}${env.node24 ? C.d(` (Node 24 available: ${env.node24.label})`) : ''}`);
+  console.log(`  node   : ${process.versions.node}${env.calibratedNode ? C.d(` (calibrated Node available: ${env.calibratedNode.label})`) : ''}`);
   console.log(`  keys   : OpenSky ${keyLabel(env.keys.OPENSKY)} · FIRMS ${keyLabel(env.keys.FIRMS)} · TomTom ${keyLabel(env.keys.TOMTOM)} · AISStream ${keyLabel(env.keys.AIS)} · OpenAI ${keyLabel(env.keys.OPENAI)}`);
   console.log(C.d('  (key presence is read from each proxy\'s own status report; no key value is ever read or logged)\n'));
 

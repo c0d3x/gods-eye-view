@@ -14,14 +14,14 @@ Use Node.js 24.22.1 or later 24.x, or 26.12.1 or later 26.x (also enforced by
 `package.json`), and pnpm 11.
 Once pnpm is installed (for example with `npm install --global pnpm@11`), it
 switches to the exact version pinned in `package.json`. Version managers that
-read `.node-version` (fnm, mise, nodenv, asdf) take Node 24.22.1 from it; nvm
+read `.node-version` (fnm, mise, nodenv, asdf) take Node 26.15.1 from it; nvm
 reads only `.nvmrc`, so use the commands below.
 
 ```bash
 git clone https://github.com/c0d3x/gods-eye-view.git
 cd gods-eye-view
-nvm install 24.22.1
-nvm use 24.22.1
+nvm install 26.15.1
+nvm use 26.15.1
 pnpm install
 pnpm run doctor
 ./scripts/dev-fresh.sh        # or: pnpm run dev (keys are optional)
@@ -42,7 +42,7 @@ Open `http://localhost:4173`.
 
 Before sending a PR run `pnpm run build`, `pnpm test`, and `pnpm run test:track` (dev server must be up) — **all three must stay green.** Also run `pnpm run lint`, `pnpm run format:check`, `pnpm run typecheck`, `pnpm run knip` and `pnpm run check:boundaries`; CI runs them too.
 
-- `pnpm test` runs the unit suite, every `*.test.mjs` file under `src/` and `server/`, and then the allocation budgets, which only run on Node 24. `pnpm run test:allocations` runs only the budgets, and `pnpm run test:coverage` runs the suite without them and writes a coverage report to `coverage/`.
+- `pnpm test` runs the unit suite, every `*.test.mjs` file under `src/` and `server/`, and then the allocation budgets, which only run on Node 24 and 26. `pnpm run test:allocations` runs only the budgets, and `pnpm run test:coverage` runs the suite without them and writes a coverage report to `coverage/`.
 - To run one file, call Node's test runner on it: `node --test src/setupDoctor.test.mjs`. Add `--test-name-pattern="OpenSky"` to run only the tests whose names match.
 
 ### QA harnesses

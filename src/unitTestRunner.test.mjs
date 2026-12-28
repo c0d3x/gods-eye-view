@@ -15,7 +15,7 @@ import unfinishedTestsReporter from '../scripts/lib/unfinishedTestsReporter.mjs'
 import {
   ALLOCATION_TEST_FILES,
   allocationTestArgs,
-  assertNode24AllocationRuntime,
+  assertCalibratedAllocationRuntime,
   buildUnitTestPlan,
   discoverUnitTestFiles,
   isCalibratedAllocationRuntime,
@@ -78,19 +78,20 @@ test('unit tests are discovered under both src and server', () => {
   assert.deepEqual(files, [...files].sort());
 });
 
-test('allocation runtime calibration is explicit and pinned to Node 24', () => {
-  assert.equal(assertNode24AllocationRuntime('24.19.0'), '24.19.0');
+test('allocation runtime calibration is explicit and pinned to Node 24 and 26', () => {
+  assert.equal(assertCalibratedAllocationRuntime('24.19.0'), '24.19.0');
+  assert.equal(assertCalibratedAllocationRuntime('26.15.1'), '26.15.1');
   assert.throws(
-    () => assertNode24AllocationRuntime('22.23.1'),
-    /calibrated Node 24 runtime/,
+    () => assertCalibratedAllocationRuntime('22.23.1'),
+    /calibrated Node 24 or 26 runtime/,
   );
   assert.throws(
-    () => assertNode24AllocationRuntime('26.0.0'),
-    /calibrated Node 24 runtime/,
+    () => assertCalibratedAllocationRuntime('25.6.1'),
+    /calibrated Node 24 or 26 runtime/,
   );
   assert.equal(isCalibratedAllocationRuntime('24.19.0'), true);
   assert.equal(isCalibratedAllocationRuntime('22.23.1'), false);
-  assert.equal(isCalibratedAllocationRuntime('26.3.0'), false);
+  assert.equal(isCalibratedAllocationRuntime('26.3.0'), true);
 });
 
 test('npm test stays green on every supported engine, not only the calibrated one', () => {
@@ -103,7 +104,7 @@ test('npm test stays green on every supported engine, not only the calibrated on
   const enginesNode = String(pkg.engines?.node || '');
   assert.ok(enginesNode, 'engines.node must be declared');
   // The runner throws for uncalibrated runtimes ONLY behind the explicit
-  // opt-in env; by default it skips, so a supported non-24 engine cannot fail.
+  // opt-in env; by default it skips, so an uncalibrated engine cannot fail.
   const runner = readFileSync(
     new URL('../scripts/run-unit-tests.mjs', import.meta.url),
     'utf8',
@@ -323,7 +324,7 @@ test('CI runs the allocation microbenchmarks in their own job, on the calibrated
   );
   assert.doesNotMatch(verify, /GEV_REQUIRE_ALLOCATION_GATE/);
   const allocations = section('allocation-budgets');
-  assert.match(allocations, /node-version: 24\./);
+  assert.match(allocations, /node-version: 26\./);
   assert.match(allocations, /GEV_REQUIRE_ALLOCATION_GATE: '1'/);
   assert.match(allocations, /run: pnpm run test:allocations\n/);
 });

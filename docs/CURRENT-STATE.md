@@ -2579,9 +2579,9 @@ down | auth-failed` (plus the unchanged `missing-key`/`unsupported`) with
 >   style-switch persistence state. Browser/GPU performance comparison remains
 >   operator-side; the final accounting records only comparable population
 >   reductions and deterministic Node allocation/solve measurements. Those
->   allocation gates are calibrated on Node.js 24.14.x; `package.json` permits
+>   allocation gates are calibrated on Node.js 24.14.x and hold on 26; `package.json` permits
 >   supported product runtimes on Node 24 or 26, while the allocation runner
->   separately enforces Node 24 for these two calibrated probes. Each probe
+>   separately enforces Node 24 or 26 for these two calibrated probes. Each probe
 >   compiles synchronously and discards explicit-GC
 >   transition chunks before applying the unchanged byte ceilings. The unit
 >   runner executes ordinary test files with Node's default parallelism, then
@@ -4094,7 +4094,7 @@ and unreachable upstream (502/504) separately from road geometry.
 > **Reading `npm test` totals:** the count depends on the Node major. The two
 > GC-bracketed allocation microbenchmarks (`src/data/focusAllocations.test.mjs`
 > = 1 test, `src/overlays/worldOverlayAllocation.test.mjs` = 13) only RUN on the
-> calibrated Node 24 runtime; on any other major the runner skips both files and
+> calibrated Node 24 and 26 runtimes; on any other major the runner skips both files and
 > their 14 tests are absent from the total. A branch total quoted without its
 > Node version is therefore not reproducible. As of the fly_route cinematic
 > branch: **2,281 on Node 25.6.1** (allocation suites skipped) = 2,255 on
