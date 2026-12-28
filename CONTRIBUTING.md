@@ -11,8 +11,8 @@ the project Bilawal Sidhu created. It merges upstream's changes regularly;
 ## Getting set up
 
 Use Node.js 24.22.1 or later 24.x, or 26.12.1 or later 26.x (also enforced by
-`package.json`), and pnpm 11.
-Once pnpm is installed (for example with `npm install --global pnpm@11`), it
+`package.json`), and pnpm 12.
+Once pnpm is installed (for example with `npm install --global pnpm@12`), it
 switches to the exact version pinned in `package.json`. Version managers that
 read `.node-version` (fnm, mise, nodenv, asdf) take Node 26.15.1 from it; nvm
 reads only `.nvmrc`, so use the commands below.

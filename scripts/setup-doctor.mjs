@@ -317,7 +317,7 @@ export function formatSetupReport(report, { readyMessage } = {}) {
     `[${symbol(report.node.level)}] Node ${report.node.version}: ${report.node.summary}`,
     ...(report.pnpm.available
       ? checkLines(`pnpm ${report.pnpm.version}`, report.pnpm)
-      : ['[ERROR] pnpm was not found; install pnpm 11']),
+      : ['[ERROR] pnpm was not found; install pnpm 12']),
     report.dependenciesInstalled ? '[OK] dependencies installed' : '[WARN] dependencies missing; run pnpm install',
     ...(report.checks || []).flatMap((check) => checkLines(check.label, check)),
     '',

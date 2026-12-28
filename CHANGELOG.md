@@ -171,8 +171,9 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   26.15.1, and CI also tests Node 24, which the Mac app's Electron runs on.
   The allocation budgets hold unchanged on Node 26, so `pnpm test` runs them
   there too. The setup doctor calls an older Node 24 too old. Electron moves
-  to 44.8.0, ws to 8.22.0 and pnpm to 11.28.6, with minor and patch updates
-  to the development tools.
+  to 44.8.0, ws to 8.22.0 and pnpm to 12.31.0, with minor and patch updates
+  to the development tools. The setup doctor understands the lockfile pnpm 12
+  writes.
 
 ### Removed
 

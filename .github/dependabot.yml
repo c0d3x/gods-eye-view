@@ -1,13 +1,13 @@
 # Weekly grouped dependency updates. pnpm projects use the npm ecosystem:
 # Dependabot installs the pnpm version pinned by packageManager in package.json
-# and supports pnpm up to major version 11.
+# and supports pnpm up to major version 12.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-    # pnpm 11 refuses to resolve releases younger than one day
+    # pnpm 12 refuses to resolve releases younger than one day
     # (minimumReleaseAge), so version updates must wait at least that long; a
     # week also leaves time for compromised releases to be pulled. Security
     # updates are not delayed.

@@ -121,6 +121,24 @@ const LOCKFILE = [
   '',
 ].join('\n');
 
+// What pnpm 12 writes above the project's lockfile when package.json pins it.
+const PNPM_DOCUMENT = [
+  '---',
+  "lockfileVersion: '9.0'",
+  '',
+  'importers:',
+  '',
+  '  .:',
+  '    configDependencies: {}',
+  '    packageManagerDependencies:',
+  '      pnpm:',
+  '        specifier: 12.0.0',
+  '        version: 12.0.0',
+  '',
+  '---',
+  '',
+].join('\n');
+
 test('doctor distinguishes supported, usable EOL, and unsupported Node versions', () => {
   assert.equal(classifyNodeVersion('24.22.1').level, 'ok');
   assert.equal(classifyNodeVersion('24.23.0').level, 'ok');
@@ -583,6 +601,42 @@ test('doctor notices a lockfile out of step with package.json or node_modules', 
       'package.json and pnpm-lock.yaml disagree about @scope/lib, added',
     );
     assert.match(drift.hint, /commit the updated pnpm-lock\.yaml/);
+  });
+});
+
+test("doctor leaves pnpm's own lockfile document out of the comparison", () => {
+  assert.deepEqual(
+    lockfileSpecifiers(PNPM_DOCUMENT + LOCKFILE),
+    lockfileSpecifiers(LOCKFILE),
+  );
+  withTempDir('gev-doctor-lockfile-pnpm-', (root) => {
+    writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({
+        dependencies: { '@scope/lib': '^1.0.0' },
+        devDependencies: { tool: '2.0.0' },
+      }),
+    );
+    writeFileSync(
+      path.join(root, 'pnpm-lock.yaml'),
+      (PNPM_DOCUMENT + LOCKFILE).replaceAll('\n', '\r\n'),
+    );
+    mkdirSync(path.join(root, 'node_modules', '.pnpm'), { recursive: true });
+    const installed = path.join(root, 'node_modules', '.pnpm', 'lock.yaml');
+    writeFileSync(installed, LOCKFILE);
+    assert.deepEqual(checkLockfile(root), {
+      level: 'ok',
+      summary: 'node_modules matches pnpm-lock.yaml',
+    });
+
+    writeFileSync(
+      installed,
+      LOCKFILE.replace('version: 2.0.0', 'version: 1.9.0'),
+    );
+    assert.equal(
+      checkLockfile(root).summary,
+      'pnpm-lock.yaml changed since the last install',
+    );
   });
 });
 

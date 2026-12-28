@@ -268,7 +268,7 @@ environment variable the code reads is documented here or in `.env.example`.
   downloads, then a system Chrome. With it set, `pnpm run qa:setup` checks
   that the file exists and downloads nothing.
 - `PUPPETEER_SKIP_DOWNLOAD`: stops Puppeteer's install script from
-  downloading Chrome for Testing. pnpm 11 does not run that script at all
+  downloading Chrome for Testing. pnpm 12 does not run that script at all
   (`pnpm-workspace.yaml`); the Pinokio installer sets it for older pnpm
   releases, which run every install script.
 - `QA_HEADFUL`: set to `1` to show the browser in `qa-draw-tool`,

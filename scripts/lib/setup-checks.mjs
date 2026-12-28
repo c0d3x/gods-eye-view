@@ -36,6 +36,15 @@ export function checkPnpmVersion(version, packageManager) {
 const unquote = (value) => value.trim().replace(/^(['"])(.*)\1$/, '$2');
 
 /**
+ * The project's own part of a pnpm lockfile. pnpm 12 puts a YAML document
+ * about the pinned pnpm itself in front of it, which package.json's
+ * dependencies and the copy in node_modules both leave out.
+ */
+function projectLockfile(text) {
+  return String(text).replace(/\r\n?/g, '\n').split(/^---$/m).at(-1);
+}
+
+/**
  * The direct dependencies a pnpm lockfile records for the root package, as
  * `<group> <name>` → specifier, such as `dependencies vite` → `^8.3.4`.
  */
@@ -44,7 +53,7 @@ export function lockfileSpecifiers(text) {
   let inRoot = false;
   let group = null;
   let name = null;
-  for (const line of String(text).replace(/\r\n?/g, '\n').split('\n')) {
+  for (const line of projectLockfile(text).split('\n')) {
     if (/^\S/.test(line)) {
       inRoot = false;
     } else if (/^ {2}\S/.test(line)) {
@@ -84,8 +93,7 @@ export function manifestSpecifiers(manifest) {
 
 /** A lockfile's lines, ignoring line endings and quoting. */
 function lockfileLines(text) {
-  return String(text)
-    .replace(/\r\n?/g, '\n')
+  return projectLockfile(text)
     .replace(/['"]/g, '')
     .split('\n')
     .map((line) => line.trimEnd())

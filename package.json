@@ -19,7 +19,7 @@
   "engines": {
     "node": ">=24.22.1 <25 || >=26.12.1 <27"
   },
-  "packageManager": "pnpm@11.28.6",
+  "packageManager": "pnpm@12.31.0",
   "keywords": [
     "cesium",
     "3d-globe",
