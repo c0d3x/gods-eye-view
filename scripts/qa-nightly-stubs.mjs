@@ -5,8 +5,12 @@
 
 const TERRAIN_HEIGHTS_PATH = '/api/terrain/heights';
 
-/** Ground height the terrain stub answers everywhere: an Austin apron's. */
-export const STUB_GROUND_M = 150;
+/**
+ * Ground height the terrain stub answers everywhere, in ellipsoid metres. It
+ * is lower than the harness's grounded contacts report (150 m baro, about
+ * 123 m here), so whether an answer has landed yet never moves their icons.
+ */
+export const STUB_GROUND_M = 100;
 
 /** The app's proxies answer these when the server behind them has failed. */
 const GATEWAY_STATUSES = new Set([502, 503, 504]);

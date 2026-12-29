@@ -4384,7 +4384,7 @@ async function main() {
       // supplied by the harness rather than by the poll, which is exactly what a
       // taxi is; waiting out the 30 s render delay for the feed to move the
       // display would measure the same thing half a minute later.
-      const dfHold = await evalPage(async (modelViewM) => {
+      const dfHold = await evalPage(async ({ modelViewM, dissolveMs }) => {
         const Cesium = await import('/node_modules/cesium/Build/Cesium/index.js');
         const v = window.__godsEyeView.viewer;
         const fl = window.__godsEyeView.dataManager.layers.get('flights').module;
@@ -4442,6 +4442,13 @@ async function main() {
           fl.setParams({ models3d: false });
           return { skipped: `no fleet model rendered for ${holdIcao} in this browser` };
         }
+        // The icon dissolves out over MODEL_DISSOLVE_MS once its model shows.
+        // Let that arrival finish: until it has, a shown icon is no pop.
+        const arrivalDeadline = Date.now() + dissolveMs + 2000;
+        while (window.__dfFindBB(holdIcao)?.show && Date.now() < arrivalDeadline) {
+          await window.__dfSettle(50);
+        }
+        const freshBb = !!window.__dfFindBB(holdIcao)?.show;
         const freshOwns = ns._driveFleetModelHandoffForTest({
           icao24: holdIcao, position: basePos, course: 90,
         });
@@ -4483,6 +4490,7 @@ async function main() {
         await window.__dfSettle(300);
         return {
           freshOwns,
+          freshBb,
           freshH,
           baseSampleHits,
           heldOwns,
@@ -4501,7 +4509,7 @@ async function main() {
             Cesium.Ellipsoid.WGS84.scaleToGeodeticSurface(farPos, new Cesium.Cartesian3()),
           ),
         };
-      }, MODEL_VIEW_M);
+      }, { modelViewM: MODEL_VIEW_M, dissolveMs: MODEL_DISSOLVE_MS });
 
       if (dfHold.skipped) {
         skip('display-floor/hold: a taxi-invalidated ground snap holds the model through the resample backoff',
@@ -4516,10 +4524,10 @@ async function main() {
         record('display-floor/hold: a taxi-invalidated ground snap holds the model through the resample backoff',
           !dfHold.error && dfHold.baseSampleHits > 0
             && dfHold.freshOwns === true && dfHold.heldOwns === true
-            && dfHold.heldBb === false
+            && dfHold.freshBb === false && dfHold.heldBb === false
             && Number.isFinite(dfHold.heldH) && Number.isFinite(dfHold.freshH)
             && Math.abs(dfHold.heldH - dfHold.freshH) < 0.5,
-          dfHold.error || `fresh owns=${dfHold.freshOwns} after ${dfHold.baseSampleHits} positive base sample(s), on a MEASURED floor at ${Number(dfHold.freshH).toFixed(1)} m; tiles gone + ${Number(dfHold.taxiM).toFixed(1)} m taxi → owns=${dfHold.heldOwns} at ${Number(dfHold.heldH).toFixed(1)} m, billboard shown=${dfHold.heldBb} (want owns=true, bb=false: no 3D→2D pop). Independent mesh floor: base=${dfHold.baseMeshM == null ? 'cold' : Number(dfHold.baseMeshM).toFixed(1)} m, taxi=${dfHold.taxiMeshM == null ? 'cold' : Number(dfHold.taxiMeshM).toFixed(1)} m`);
+          dfHold.error || `fresh owns=${dfHold.freshOwns}, billboard shown=${dfHold.freshBb} after ${dfHold.baseSampleHits} positive base sample(s), on a MEASURED floor at ${Number(dfHold.freshH).toFixed(1)} m; tiles gone + ${Number(dfHold.taxiM).toFixed(1)} m taxi → owns=${dfHold.heldOwns} at ${Number(dfHold.heldH).toFixed(1)} m, billboard shown=${dfHold.heldBb} (want owns=true, bb=false: no 3D→2D pop). Independent mesh floor: base=${dfHold.baseMeshM == null ? 'cold' : Number(dfHold.baseMeshM).toFixed(1)} m, taxi=${dfHold.taxiMeshM == null ? 'cold' : Number(dfHold.taxiMeshM).toFixed(1)} m`);
 
         record('display-floor/hold: past the drift bound the hold is released and the model is withheld',
           !dfHold.error && dfHold.releasedOwns === false && dfHold.releasedBb === true,
