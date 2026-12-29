@@ -1,7 +1,9 @@
 export const DEFAULT_CCTV_SOURCE_FILE = 'config/cctv_sources.austin.json';
-/** Austin Open Data portal endpoint for traffic camera records. */
+/** Austin Open Data portal endpoint for traffic camera records. The limit is
+ * explicit because Socrata returns only 1,000 rows without one, and the
+ * dataset holds more. */
 export const DEFAULT_AUSTIN_ROWS_URL =
-  'https://data.austintexas.gov/api/views/b4k4-adkb/rows.json?accessType=DOWNLOAD';
+  'https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=5000';
 /** Default cap on Austin cameras after distance-based prioritization. */
 export const DEFAULT_AUSTIN_MAX_SOURCES = 250;
 /**
@@ -765,7 +767,7 @@ export const WSDOT_ANCHORS = [
   { lat: 47.6588, lon: -117.426 }, // Spokane
 ];
 
-/** Camera CATALOGS change rarely; 15 min keeps multi-megabyte upstream list refetches (Austin rows.json + 4 Caltrans districts + TfL + Ontario 511) infrequent. Frames are fetched per-request and are unaffected. */
+/** Camera CATALOGS change rarely; 15 min keeps multi-megabyte upstream list refetches (Austin + 4 Caltrans districts + TfL + Ontario 511) infrequent. Frames are fetched per-request and are unaffected. */
 export const CCTV_SOURCE_CACHE_MS = 15 * 60 * 1000;
 /** Per-provider catalog-fetch timeout. Bounds the worst-case refresh so one
  * stalled upstream can't leave getCctvSources (and thus every CCTV route)
@@ -776,8 +778,8 @@ export const CCTV_SOURCE_FETCH_TIMEOUT_MS = 15 * 1000;
  * ten requests on 2026-10-18, so the shared 15 s timeout dropped the Estonian
  * pack on about a third of loads. Both must arrive for any camera to load. */
 export const TARKTEE_FETCH_TIMEOUT_MS = 30 * 1000;
-/** Largest camera list read from one open-data feed. The biggest, Austin's
- * rows.json, is a few MB; this only stops an unbounded body. */
+/** Largest camera list read from one open-data feed. The biggest is a few MB;
+ * this only stops an unbounded body. */
 export const CCTV_SOURCE_LIST_MAX_BYTES = 32 * 1024 * 1024;
 /** Individual CCTV image fetches must settle before the active 10-second
  * client refresh cadence. A bounded miss can fall through to Street View or

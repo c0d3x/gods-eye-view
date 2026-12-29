@@ -261,6 +261,16 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   attribution dialog, startup and surface heights, and a live feed that is
   down no longer fails the run.
 
+- CapMetro buses and MetroRail trains in Austin load again. The Texas open
+  data portal now redirects each download to its storage bucket, which the
+  Transit and Rail proxies refused. A feed can now name the exact extra https
+  origins it may be redirected to; every other off-origin redirect is still
+  refused.
+
+- Austin's traffic cameras load again. The city's open data portal retired the
+  download the catalog came from, so it is now read from the portal's current
+  API.
+
 ### Security
 
 - Every `/api` route refuses requests that another site's page sends through

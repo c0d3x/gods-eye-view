@@ -930,7 +930,8 @@ function transitFeed(fields) {
  * @type {ReadonlyArray<Readonly<{
  *   id: string, name: string, operator: string, region: string,
  *   center: {lat: number, lon: number}, loadRadiusKm: number,
- *   url: string, headers?: Record<string, string>,
+ *   url: string, redirectOrigins?: ReadonlyArray<string>,
+ *   headers?: Record<string, string>,
  *   license: string, licenseUrl: string, attribution: string,
  *   defaultMode: string, routeMode?: (routeId: string|null) => string,
  *   routeCorrections?: Readonly<Record<string, string>>,
@@ -941,7 +942,9 @@ function transitFeed(fields) {
  * `speedUnit` marks a feed that publishes km/h where the spec requires m/s;
  * the proxy converts it before the snapshot leaves the server. `refreshMs`
  * stretches the proxy's cache for an upstream that rate-limits below one
- * request per 15 s TTL. `sourceUrl` and `creditDated` add a link and a date
+ * request per 15 s TTL. `redirectOrigins` lists the exact extra https origins
+ * the feed's `url` may redirect to; any other is refused.
+ * `sourceUrl` and `creditDated` add a link and a date
  * to the credit for licences that ask for them (`transitFeedCredit`).
  * `routeCorrections` names the routes whose `route_type` the operator's own
  * routes.txt gets wrong, `route_id` to the mode they really are; a correction
@@ -983,6 +986,10 @@ export const TRANSIT_FEED_REGISTRY = Object.freeze([
     center: Object.freeze({ lat: 30.2672, lon: -97.7431 }),
     loadRadiusKm: 60,
     url: 'https://data.texas.gov/download/eiei-9rpf/application%2Foctet-stream',
+    // The portal redirects every download to a signed URL in this bucket.
+    redirectOrigins: Object.freeze([
+      'https://sa-core-blob-storage-us-east-1-fedramp-prod.s3-fips.us-east-1.amazonaws.com',
+    ]),
     license: 'CapMetro Developer Tools license',
     licenseUrl: 'https://www.capmetro.org/developertools',
     attribution:

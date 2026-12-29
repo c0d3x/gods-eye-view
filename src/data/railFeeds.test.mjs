@@ -68,6 +68,7 @@ const REGISTRY_FIELDS = new Set([
   'loadRadiusKm',
   'format',
   'url',
+  'redirectOrigins',
   'positions',
   'headers',
   'headerClock',

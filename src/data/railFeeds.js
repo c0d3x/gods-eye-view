@@ -422,7 +422,8 @@ function triRailTrain(routeId, context) {
  * publishes km/h where the spec requires m/s; the proxy converts it, as for
  * Transit (src/data/transitFeeds.js).
  * `tripUpdatesUrl` is the operator's GTFS-RT TripUpdates feed, served as
- * `/api/rail/updates/<id>`.
+ * `/api/rail/updates/<id>`. `redirectOrigins` lists the exact extra https
+ * origins those two URLs may redirect to; any other is refused.
  *
  * `pollIntervalMs` and `tripUpdatesIntervalMs` are how long a snapshot is
  * served from cache before the operator is asked again: never faster than
@@ -450,7 +451,7 @@ function triRailTrain(routeId, context) {
  *   id: string, name: string, operator: string, region: string,
  *   center: {lat: number, lon: number}, loadRadiusKm: number,
  *   format: 'gtfs-rt'|'irish-rail-xml'|'siri-vm',
- *   url: string,
+ *   url: string, redirectOrigins?: ReadonlyArray<string>,
  *   positions?: 'gps'|'event',
  *   headers?: Record<string, string>, headerClock?: 'untrusted',
  *   speedUnit?: 'km/h',
@@ -656,6 +657,10 @@ export const RAIL_FEED_REGISTRY = Object.freeze([
     loadRadiusKm: 70,
     format: 'gtfs-rt',
     url: 'https://data.texas.gov/download/eiei-9rpf/application%2Foctet-stream',
+    // The portal redirects every download to a signed URL in this bucket.
+    redirectOrigins: Object.freeze([
+      'https://sa-core-blob-storage-us-east-1-fedramp-prod.s3-fips.us-east-1.amazonaws.com',
+    ]),
     staticGtfsUrl:
       'https://data.texas.gov/download/r4v4-vz24/application%2Fzip',
     license: 'CapMetro Open Data Terms',

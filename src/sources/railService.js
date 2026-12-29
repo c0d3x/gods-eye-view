@@ -94,8 +94,9 @@ function etagMatches(header, etag) {
 /**
  * Fetch a registered feed URL, resolving each redirect hop BEFORE following
  * it (the Transit rule, transitRedirectDecision), so a hop that leaves the
- * URL's https origin is refused without being contacted.
- * @param {object} feed Registry entry.
+ * URL's https origin, for one the feed does not name in `redirectOrigins`, is
+ * refused without being contacted.
+ * @param {{url: string, redirectOrigins?: ReadonlyArray<string>}} feed Registry entry.
  * @param {AbortSignal} signal Abort signal for the whole hop chain.
  * @param {typeof fetch} [fetchImpl] Injected for tests.
  * @param {{etag?: string|null, lastModified?: string|null}} [validators]
@@ -126,6 +127,7 @@ export async function fetchRailFeed(
       url,
       current,
       response.headers.get('location'),
+      feed.redirectOrigins,
     );
     try {
       await response.body?.cancel();

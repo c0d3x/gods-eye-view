@@ -177,7 +177,6 @@ import {
   isLikelyTorontoCoordinate,
   isLikelyA22Coordinate,
   cameraDisplayCode,
-  rowArrayToObject,
   prioritizeSources,
   pinnedCameraUrl,
 } from './normalize.js';
@@ -191,8 +190,8 @@ import {
 /**
  * Fetch and parse Austin traffic camera records from the city Open Data portal.
  *
- * Downloads the Socrata rows.json payload, converts each row to a keyed
- * record, extracts camera ID / coords / heading / name, validates against
+ * Downloads the dataset from Socrata's resource endpoint (an array of keyed
+ * records), extracts camera ID / coords / heading / name, validates against
  * the Austin bounding box, deduplicates by ID, then distance-prioritizes
  * to stay within CCTV_AUSTIN_MAX_SOURCES.
  *
@@ -210,16 +209,11 @@ export async function loadAustinSourcesFromOpenData() {
       return [];
     }
     const payload = await readResponseJsonCapped(resp, CCTV_SOURCE_LIST_MAX_BYTES);
-    const columns = Array.isArray(payload?.meta?.view?.columns)
-      ? payload.meta.view.columns
-      : [];
-    const rows = Array.isArray(payload?.data) ? payload.data : [];
-    if (!columns.length || !rows.length) return [];
+    const records = Array.isArray(payload) ? payload : [];
 
     const cameras = [];
-    for (const row of rows) {
-      if (!Array.isArray(row)) continue;
-      const record = rowArrayToObject(row, columns);
+    for (const record of records) {
+      if (!record || typeof record !== 'object') continue;
       const cameraId = extractAustinCameraId(record);
       if (!cameraId) continue;
 

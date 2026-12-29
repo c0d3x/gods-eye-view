@@ -38,9 +38,10 @@ import {
  * where it landed — by which point a disallowed host has already been
  * contacted and has already answered. Each hop is therefore requested with
  * `redirect: 'manual'` and its `Location` checked against the feed's own https
- * origin first, the rule the CCTV frame proxy applies to camera images.
+ * origin (and any `redirectOrigins` it registers) first, the rule the CCTV
+ * frame proxy applies to camera images.
  *
- * @param {object} feed Registry entry.
+ * @param {{url: string, redirectOrigins?: ReadonlyArray<string>}} feed Registry entry.
  * @param {AbortSignal} signal Abort signal for the whole hop chain.
  * @param {typeof fetch} [fetchImpl] Injected for tests.
  * @param {{etag?: string|null, lastModified?: string|null}} [validators] Cached validators.
@@ -69,6 +70,7 @@ export async function fetchTransitFeed(
       feed.url,
       current,
       response.headers.get('location'),
+      feed.redirectOrigins,
     );
     try {
       await response.body?.cancel();
@@ -92,7 +94,8 @@ export async function fetchTransitFeed(
  *
  * Only URLs in `src/data/transitFeeds.js` are ever fetched — the browser
  * names a registered id, never a URL (SECURITY.md). Redirects are resolved hop
- * by hop and must stay on the feed's own https origin. Bytes are capped at
+ * by hop and must stay on the feed's own https origin, or on one its registry
+ * entry names in `redirectOrigins`. Bytes are capped at
  * TRANSIT_PROXY_MAX_BODY_BYTES and decoded server-side, so the browser never
  * parses protobuf. Per feed: 15 s memory cache, single-flight refresh, and
  * serve-stale-on-failure for up to 10 minutes (the launch-library pattern).

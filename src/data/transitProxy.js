@@ -147,14 +147,22 @@ export function isAcceptableTransitUpstreamUrl(url) {
  * disallowed host has already been contacted, has already seen this server's
  * request, and has already answered. So every hop is resolved here first and a
  * hop that leaves the feed's own origin, or drops to plain http, is refused —
- * the same rule the CCTV frame proxy applies to camera images.
+ * the same rule the CCTV frame proxy applies to camera images. The only other
+ * origins allowed are the exact ones the feed's registry entry names in
+ * `redirectOrigins`.
  *
  * @param {string} originUrl The registered feed URL (defines the allowed origin).
  * @param {string} currentUrl The URL that produced this redirect (for relative Location).
  * @param {string|null} location Raw `Location` header value.
+ * @param {ReadonlyArray<string>} [redirectOrigins] The feed's extra allowed origins.
  * @returns {{ ok: true, url: string } | { ok: false, reason: string }}
  */
-export function transitRedirectDecision(originUrl, currentUrl, location) {
+export function transitRedirectDecision(
+  originUrl,
+  currentUrl,
+  location,
+  redirectOrigins = [],
+) {
   if (!location)
     return { ok: false, reason: 'redirect without a Location header' };
   let origin;
@@ -167,7 +175,7 @@ export function transitRedirectDecision(originUrl, currentUrl, location) {
   }
   if (next.protocol !== 'https:')
     return { ok: false, reason: 'redirect left https' };
-  if (next.origin !== origin)
+  if (next.origin !== origin && !redirectOrigins.includes(next.origin))
     return { ok: false, reason: `redirect left ${origin}` };
   return { ok: true, url: next.toString() };
 }

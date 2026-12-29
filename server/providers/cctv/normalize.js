@@ -44,20 +44,6 @@ export function toFiniteNumber(value, fallback = NaN) {
 }
 
 /**
- * Normalize a column/field name to a lowercase snake_case key.
- *
- * @param {string} text
- * @returns {string}
- */
-function normalizeKey(text) {
-  return String(text || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-}
-
-/**
  * Parse a WKT POINT string (e.g. "POINT(-97.74 30.27)") into lat/lon.
  *
  * WKT uses (lon lat) order; returned object uses {lat, lon}.
@@ -79,10 +65,10 @@ function parsePointString(value) {
 /**
  * Extract lat/lon from a variety of coordinate representations.
  *
- * Handles WKT POINT strings, and objects with latitude/lat/y or
- * longitude/lon/lng/x properties (various casing).
+ * Handles WKT POINT strings, GeoJSON Points, and objects with latitude/lat/y
+ * or longitude/lon/lng/x properties (various casing).
  *
- * @param {string|object|null} value
+ * @param {string|Record<string, any>|null} value
  * @returns {{lat:number, lon:number}}
  */
 function coerceLatLon(value) {
@@ -94,6 +80,12 @@ function coerceLatLon(value) {
 
   if (typeof value !== 'object') {
     return { lat: NaN, lon: NaN };
+  }
+
+  // GeoJSON order is [lon, lat].
+  if (value.type === 'Point' && Array.isArray(value.coordinates)) {
+    const [lon, lat] = value.coordinates;
+    return { lat: toFiniteNumber(lat), lon: toFiniteNumber(lon) };
   }
 
   const lat = toFiniteNumber(
@@ -566,24 +558,6 @@ export function fintrafficCameraName(stationName, stationId, presetId) {
  */
 export function fallbackHeadingFromId(cameraId) {
   return (fnv1a(String(cameraId)) % 16) * 22.5;
-}
-
-/**
- * Convert a Socrata rows.json array row into a keyed object using column metadata.
- *
- * @param {Array} row - Array of cell values from the Socrata payload.
- * @param {Array<{fieldName?:string, name?:string}>} columns - Column descriptors.
- * @returns {object} Keyed record with normalized snake_case keys.
- */
-export function rowArrayToObject(row, columns) {
-  const record = {};
-  for (let idx = 0; idx < columns.length; idx++) {
-    const col = columns[idx];
-    const key = normalizeKey(col.fieldName || col.name || `col_${idx}`);
-    if (!key) continue;
-    record[key] = row[idx];
-  }
-  return record;
 }
 
 /**
