@@ -34,3 +34,17 @@ overrides:
   # @vue/test-utils formats HTML snapshots with js-beautify, whose glob 13 has
   # an advisory fixed in 14.0.6 (GHSA-qxr8-q827-836c).
   'js-beautify>glob': ^14.0.6
+  # electron-builder and node-gyp ask for tar 7, minimatch 9 and 10 and
+  # semver 7.7, whose advisories are fixed only in tar 8, minimatch 11.0.8 and
+  # semver 7.8.6. They run only while the Mac app is built. editorconfig comes
+  # with @vue/test-utils. Drop each line when its parent asks for a fixed
+  # version itself.
+  'app-builder-lib>tar': ^8.2.3
+  'node-gyp>tar': ^8.2.3
+  'app-builder-lib>minimatch': ^11.0.30
+  '@electron/universal>minimatch': ^11.0.30
+  'editorconfig>minimatch': ^11.0.30
+  'app-builder-lib>semver': ^7.8.6
+minimumReleaseAgeExclude:
+  - '@isaacs/nonrecursive-glob-match@1.1.14'
+  - minimatch@11.0.30

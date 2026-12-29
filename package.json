@@ -107,7 +107,7 @@
     "@types/node": "24.19.2",
     "@vue/test-utils": "^2.5.1",
     "egm96-universal": "1.1.1",
-    "electron": "44.8.0",
+    "electron": "44.13.3",
     "electron-builder": "26.15.3",
     "flag-icons": "7.5.0",
     "happy-dom": "^21.0.4",
