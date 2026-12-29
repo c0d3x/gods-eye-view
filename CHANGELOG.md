@@ -217,6 +217,10 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   is made inert, so the browser no longer blocks its `aria-hidden` and screen
   readers aren't left on hidden content.
 
+- On a phone held sideways, the welcome card is tall enough to use again. It
+  had shrunk to a strip that cut off its tips, "Don't show this again" and
+  most of its ENTER KEYHOLE button.
+
 - The "Panel layout updated" notice appears for positions saved by any older
   layout version, and those old positions are deleted.
 
@@ -253,7 +257,9 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 - The nightly QA run allows 90 seconds for each page load, and the Map Source
   tray's notice check and the track regression's corridor check hold under
   SwiftShader again. The track regression waits for the voice stack instead
-  of skipping its voice checks.
+  of skipping its voice checks. The harnesses match upstream's current
+  attribution dialog, startup and surface heights, and a live feed that is
+  down no longer fails the run.
 
 ### Security
 
