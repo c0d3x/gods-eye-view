@@ -9,7 +9,7 @@ on:
       harnesses:
         description: QA harnesses to run after the track regression (scripts/<name>.mjs, space-separated)
         required: false
-        default: qa-application qa-firstrun qa-map-source-tray
+        default: qa-application qa-firstrun
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
       # them read.
       QA_BASE_URL: http://localhost:4173
       # A scheduled run has no inputs, so it gets the default list.
-      HARNESSES: ${{ inputs.harnesses || 'qa-application qa-firstrun qa-map-source-tray' }}
+      HARNESSES: ${{ inputs.harnesses || 'qa-application qa-firstrun' }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

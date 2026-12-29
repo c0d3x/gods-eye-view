@@ -216,10 +216,10 @@ While recording, call out anything in these areas — this is the feedback I mos
 
 > Requires the DelDOT pack (loads by default; `CCTV_DELDOT_ENABLED=0` disables it).
 
-1. Turn on **CCTV**, fly to Dover, DE, and activate **DE 1 @ Main Toll Plaza**. ✅ Within ~30 s the monitor plane and the panel preview both show moving video,.
-2. Leave it for **five minutes**. ✅ Continuous playback; at most a short hitch about once a minute (the agency restarts its stream on a timer). ❌ A freeze that does not recover, or the panel picture stopping while the plane keeps moving.
-3. Toggle **PROJECTION** off. ✅ The panel keeps playing; the plane and the active camera's cone hide.
-4. Switch to **DE 8 @ Saulsbury Rd**, then back. ✅ Each switch resumes within ~10 s with no stale frame from the previous camera.
+1. Turn on **Cameras** and fly to Dover, DE. In Context, pick **DE 1 @ Main Toll Plaza** from the camera list. Under **Camera settings**, set **Coverage** to Off and **Projection** to On, then return to **Inspect**. Within about 30 seconds, look for moving video both at the top of the camera card and on the monitor plane in the scene.
+2. Keep the card visible for **five minutes**. A brief hitch when the agency restarts its stream is expected. Flag a freeze that persists or a card that stops while the plane keeps moving.
+3. Open **Camera settings** and turn **Projection** off. The monitor plane and the active camera’s cone should disappear. Return to **Inspect** and check that the video resumes at the top of the same card.
+4. Close the card to return to the camera list. Pick **DE 8 @ Saulsbury Rd**, then return to **DE 1 @ Main Toll Plaza** the same way. Check the camera name each time. Its own feed should start within about 10 seconds, without showing a frame from the previous camera.
 5. Optional: DevTools → Network, filter `media/`. ✅ Playlist responses carry `X-CCTV-Source: hls-pull`; segments return `video/mp2t`.
 
 ## If something looks off
@@ -273,34 +273,27 @@ environment variable the code reads is documented here or in `.env.example`.
   releases, which run every install script.
 - `QA_HEADFUL`: set to `1` to show the browser in `qa-draw-tool`,
   `qa-nepal-media-playback` and `qa-recent-imagery`.
-- `QA_FAIL_ON_RETRY`: set to `1` to make `qa-panel-resize`, `qa-panelDrag`
-  and `qa-street-level` fail on a retried header press, like their
-  `--fail-on-retry` flag.
 - Screenshot directories, each under the gitignored `qa-shots/` by default:
-  `QA_SHOTS_DIR` (`qa-infra-lod`, `qa-map-source-tray`), `QA_SHOTS`
+  `QA_SHOTS_DIR` (`qa-infra-lod`), `QA_SHOTS`
   (`qa-transit`, `qa-transit-recovery`), `QA_SHOT_DIR` (`qa-draw-tool`,
   `qa-recent-imagery`), `QA_NAMES_DIR` (`qa-military-names`), `QA_OUTPUT_DIR`
-  (`qa-nepal-media-playback`) and `QA_POLISH_DIR` (`qa-final-polish-credits`).
+  (`qa-nepal-media-playback`), `QA_POLISH_DIR` (`qa-final-polish-credits`),
+  `QA_ARTIFACTS_DIR` (`qa-cockpit-utility`, `qa-street-level`) and
+  `QA_SCREENSHOT_DIR` (`qa-scope-hud`, `qa-zoom-out-guard`).
+- `QA_RECENT_IMAGERY_SLOW_RENDER`: set to `1` to give `qa-recent-imagery` four
+  seconds for each zoom, for a machine that renders slowly.
+- `HOT_LINES`: the comma-separated functions whose hottest source lines
+  `bench-detection-region` prints after its timings.
 - `QA_SHOT_PREFIX`: a prefix for `qa-draw-tool`'s screenshot names.
 - `QA_LABEL`: the label `qa-view-target-prewarm` puts on its evidence files,
   so a before and after pair can sit side by side. Default `after`.
 - `QA_TAG`: the prefix of `qa-transit`'s screenshot names. Default `keyed`.
 - `QA_SECTIONS`: the comma-separated sections `qa-transit` runs, from
   `cities`, `playback`, `disable` and `context`. Default `all`.
-- `QA_MAP_SOURCE_TRAY_KEYLESS`: set to `1` to make `qa-map-source-tray` expect
-  the keyless map sources on a server that has keys, like its `--keyless`
-  flag.
 - `QA_SOURCE_BASE`: the URL path `qa-director-interactions` imports the app's
   modules from. Default `/src`.
 - `GEV_TEST_VERBOSE`: set to print the page's console messages during
   `pnpm run test:track`.
-- `GEV_REQUIRE_ALLOCATION_GATE`: set to `1` to fail, rather than skip, the
-  allocation microbenchmarks on a Node version other than the calibrated
-  Node 24 and 26. CI's Allocation budgets job sets it.
-- `GEV_ALLOC_*` (`GEV_ALLOC_ENTRIES`, `GEV_ALLOC_PROFILE`, `GEV_ALLOC_WARMUP`,
-  `GEV_ALLOC_CHUNK`, `GEV_ALLOC_CHUNKS`, `GEV_ALLOC_STABILIZATION_CHUNKS`,
-  `GEV_ALLOC_SOLVE_MS`): set by the world-overlay allocation probe for its
-  measurement worker. Don't set them by hand.
 - `GEV_BASE` and `OUT`: the running server `scripts/precompute-cctv-heights.mjs`
   asks for ground heights (default `http://localhost:4173`), and the file it
   writes (default the `CCTV_GROUND_HEIGHTS_FILE` default in `.env.example`).

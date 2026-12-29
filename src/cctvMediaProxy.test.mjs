@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { createCameraTransports } from '../server/providers/cctv/camera-fetch.js';
 import { cctvProxy } from '../server/providers/cctv.js';
 
 // A camera host on this machine, standing in for a LAN camera from the
@@ -16,13 +17,8 @@ const cameraRoutes = {
     '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
   ],
   '/frame.jpg': [200, { 'Content-Type': 'image/jpeg' }, 'jpeg-bytes'],
-  '/still.jpg': [200, { 'Content-Type': 'image/jpeg' }, 'still-bytes'],
-  '/live.m3u8': [
-    200,
-    { 'Content-Type': 'application/vnd.apple.mpegurl' },
-    '#EXTM3U\n',
-  ],
-  '/moved': [302, { Location: '/frame.jpg' }, ''],
+  '/clip.mp4': [200, { 'Content-Type': 'video/mp4' }, 'clip-bytes'],
+  '/moved': [302, { Location: '/clip.mp4' }, ''],
   '/metadata': [
     302,
     { Location: 'http://169.254.169.254/latest/meta-data/' },
@@ -63,9 +59,8 @@ process.env.CCTV_SOURCES_JSON = JSON.stringify(
     ['html', '/page', 'mp4'],
     ['svg', '/drawing', 'image'],
     ['jpeg', '/frame.jpg', 'image'],
-    ['still', '/still.jpg', 'mp4'],
-    ['playlist', '/live.m3u8', 'mp4'],
-    ['moved', '/moved', 'image'],
+    ['clip', '/clip.mp4', 'mp4'],
+    ['moved', '/moved', 'mp4'],
     ['metadata', '/metadata', 'mp4'],
   ].map(([id, pathname, feedType]) => ({
     id,
@@ -79,7 +74,10 @@ process.env.CCTV_SOURCES_JSON = JSON.stringify(
 
 const sourceRoot = mkdtempSync(path.join(tmpdir(), 'gev-cctv-media-'));
 let route;
-cctvProxy({ sourceRoot }).configureServer({
+cctvProxy({
+  sourceRoot,
+  cameraTransports: createCameraTransports(),
+}).configureServer({
   middlewares: {
     use(_path, handler) {
       route = handler;
@@ -117,66 +115,42 @@ async function healthOf(id) {
   return JSON.parse(body).cameras.find((camera) => camera.id === id);
 }
 
-test('a camera that sends an HTML page gets 502, not a relayed page', async () => {
-  const { response, body } = await get('/media/html');
-  assert.equal(response.status, 502);
-  assert.deepEqual(JSON.parse(body), {
-    error: 'Camera sent an unsupported media type',
-  });
-  // The health report uses our words, not the upstream type.
-  const health = await healthOf('html');
-  assert.equal(health.message, 'Camera sent an unsupported media type');
+test('localProviderPlugins mounts the proxy with the camera guard', () => {
+  const source = readFileSync(
+    new URL('../server/providers/local.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(source, /cameraTransports: createCameraTransports\(\)/);
 });
 
-test('an SVG is refused as media and as a frame', async () => {
-  const media = await get('/media/svg');
-  assert.equal(media.response.status, 502);
+test("a LAN camera from the operator's own config is served", async () => {
+  const media = await get('/media/clip');
+  assert.equal(media.response.status, 200);
+  assert.equal(media.body, 'clip-bytes');
+  const frame = await get('/frame/jpeg');
+  assert.equal(frame.response.headers.get('x-cctv-source'), 'upstream-image');
+  assert.equal(frame.body, 'jpeg-bytes');
+});
+
+test('a camera that sends an HTML page or an SVG gets 502, not a relayed page', async () => {
+  const { response, body } = await get('/media/html');
+  assert.equal(response.status, 502);
+  assert.deepEqual(JSON.parse(body), { error: 'Media proxy failed' });
   const frame = await get('/frame/svg');
   assert.equal(frame.response.headers.get('x-cctv-source'), 'synthetic');
   assert.doesNotMatch(frame.body, /alert/);
 });
 
-test('relayed media and every kind of frame carry nosniff and a sandboxing CSP', async () => {
-  for (const pathname of [
-    '/media/jpeg',
-    '/media/playlist',
-    '/frame/jpeg',
-    '/frame/svg',
-  ]) {
-    const { response } = await get(pathname);
-    assert.equal(response.status, 200, pathname);
-    assert.equal(
-      response.headers.get('x-content-type-options'),
-      'nosniff',
-      pathname,
-    );
-    assert.equal(
-      response.headers.get('content-security-policy'),
-      "default-src 'none'; sandbox",
-      pathname,
-    );
-  }
-});
-
-test('a still image from a video camera is relayed, and its health says so in our words', async () => {
-  const { response, body } = await get('/media/still');
-  assert.equal(response.status, 200);
-  assert.equal(body, 'still-bytes');
-  const health = await healthOf('still');
-  assert.equal(health.message, 'Camera sent a still image instead of video');
-  assert.doesNotMatch(health.message, /image\/jpeg/);
-});
-
 test("a configured camera's redirect within its own origin is followed", async () => {
   const { response, body } = await get('/media/moved');
   assert.equal(response.status, 200);
-  assert.equal(body, 'jpeg-bytes');
+  assert.equal(body, 'clip-bytes');
 });
 
-test('a redirect to a private address is refused', async () => {
+test('a redirect to a private address is refused, without naming it', async () => {
   const { response, body } = await get('/media/metadata');
   assert.equal(response.status, 502);
   assert.deepEqual(JSON.parse(body), { error: 'Media proxy failed' });
   const health = await healthOf('metadata');
-  assert.equal(health.message, 'Camera address is not allowed');
+  assert.equal(health.message, 'Media fetch failed');
 });

@@ -11,8 +11,28 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 ### Added
 
 - Merge upstream [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view)
-  through 2026-10-09: its 0.2.0 and 0.2.1 releases and everything since. Its
-  [changelog](https://github.com/bilawalsidhu/gods-eye-view/blob/591f299/CHANGELOG.md)
+  through 2026-12-28: its 0.3.0 and 0.4.0 releases and everything since. Its
+  [changelog](https://github.com/bilawalsidhu/gods-eye-view/blob/0341db4/CHANGELOG.md)
+  has the details. Highlights:
+  - The interface in 13 more languages, with right-to-left layouts for Arabic
+    and Hebrew, and a phone layout.
+  - The Omnibar: one field for places, coordinates, map items, layers and
+    commands.
+  - A typed AI chat beside the voice mic, and optional Gemini Live voice.
+  - Ride a satellite, a space station or a vessel in the Cockpit.
+  - Smart Layers, which follow the zoom level and the time, and a Data Library
+    for regional and niche sources.
+  - New layers: News, Rail, Air Quality, Wildlife Sightings, Shipwrecks,
+    Prohibited & Restricted Airspace, S2 GhostMaps, GNSS integrity, Sea Marks
+    and Ski Pistes.
+  - Short share links, categories for flights and vessels, photos of tracked
+    aircraft and vessels, and HackRF One support in the Radio panel.
+  - Many more CCTV packs, transit feeds and bike-share systems.
+  - A Dockerfile and a Compose file. The image installs with pnpm here.
+
+- Merge upstream [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view)
+  through 2026-10-09, before that: its 0.2.0 and 0.2.1 releases and everything
+  since. Its [changelog](https://github.com/bilawalsidhu/gods-eye-view/blob/591f299/CHANGELOG.md)
   has the details. Highlights:
   - Show God's Eye View inside AI conversations: tools for language-model
     clients, a local MCP server (`pnpm run mcp`), a live globe panel in
@@ -109,22 +129,6 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   version it was validated against, so Dependabot no longer offers Cesium
   upgrades either.
 
-- The production build splits startup code into feature chunks, each under
-  500 kB, instead of one 2.4 MB chunk, and the chunk-size warning limit drops
-  from 1,500 to 1,100 kB.
-
-- The voice stack loads right after startup, in chunks of its own, instead of
-  with it. The mic control appears once it arrives.
-
-- The EGM96 geoid grid behind the app's height corrections ships as a 0.9 MB
-  compressed data file instead of a 2.8 MB JavaScript module, and downloads
-  when the page is first idle (within 5 s) instead of during startup. Geoid
-  heights are the same as before.
-
-- Turning on the Datacenters or Dams layer no longer blocks the page for one
-  long task. The layer builds its entities in slices of 500 and lets the
-  browser draw and handle input between them.
-
 - The voice debug log is off unless `GEV_REALTIME_DEBUG_LOG=1`. While it is
   off, `/api/realtime/debug-log` answers 404 and the browser posts nothing.
 
@@ -151,8 +155,8 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   and the launcher now reads the Mapillary token from it too.
 
 - CI runs on pnpm, lints with Biome, measures coverage on Node 26, runs the
-  allocation budgets in a job of their own and can be run by hand. Upstream's
-  Street Level browser gate runs as well. The Release, CodeQL, Scorecard,
+  unit tests on Node 24 in four parallel jobs and can be run by hand.
+  Upstream's Street Level browser gate runs as well. The Release, CodeQL, Scorecard,
   dependency-review and nightly QA workflows are the fork's again.
 
 - `pnpm run typecheck` holds each upstream file to its own error count in
@@ -169,20 +173,20 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 - God's Eye View needs Node 24.22.1 or later on Node 24, or 26.12.1 or later
   on Node 26. `.node-version`, CI and the release and QA workflows use
   26.15.1, and CI also tests Node 24, which the Mac app's Electron runs on.
-  The allocation budgets hold unchanged on Node 26, so `pnpm test` runs them
-  there too. The setup doctor calls an older Node 24 too old. Electron moves
+  A few allocation budgets depend on Node 24's V8, so only Node 24 runs
+  those. The setup doctor calls an older Node 24 too old. Electron moves
   to 44.8.0, ws to 8.22.0 and pnpm to 12.31.0, with minor and patch updates
   to the development tools. The setup doctor understands the lockfile pnpm 12
   writes.
 
 ### Removed
 
-- Drop OpenSky's Basic-auth modes. OpenSky's API accepts only OAuth2 client
-  credentials now, so `OPENSKY_AUTH_MODE=basic` and `auto` could no longer
-  work. Both now mean `oauth`, with a warning, and the proxy and the launcher
-  no longer read `OPENSKY_USERNAME` or `OPENSKY_PASSWORD`.
+- Drop OpenSky's Basic-auth mode. OpenSky's API accepts only OAuth2 client
+  credentials now, so `OPENSKY_AUTH_MODE=basic` loads flights anonymously, with
+  a warning. The proxy and the launcher no longer read `OPENSKY_USERNAME` or
+  `OPENSKY_PASSWORD`.
 
-- The `egm96-universal` and `vite-plugin-cesium` dependencies.
+- The `vite-plugin-cesium` dependency.
 
 ### Fixed
 
@@ -220,8 +224,7 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   edge of a scrolling panel.
 
 - Provider Settings answers 413 for an oversized save instead of resetting the
-  connection, and a malformed HUD summary request gets 400 (an oversized one
-  413) instead of 502.
+  connection.
 
 - The OpenSky proxy read a missing rate-limit header as zero. A 429 without a
   retry-after header cooled down for 30 seconds instead of 2 minutes, and a
@@ -242,7 +245,6 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 
 - The HUD AI summary no longer calls OpenAI from a background tab, which with
   live layers such as Transit on came to about four paid summaries a minute.
-  It asks for one fresh summary when you return, if the view changed.
 
 - A coordinate query with a long run of spaces no longer freezes the tab; the
   parser declines queries over 100 characters and its patterns run in linear
@@ -275,12 +277,13 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
   only raster images, video and HLS playlists, refuses SVG frames, and sends
   `nosniff` and a sandboxing Content-Security-Policy with every response.
 
-- The CCTV Street View fallback has its own per-client Google rate limit, and
-  caches its frames by position for 30 minutes.
+- The CCTV Street View fallback has its own per-client Google rate limit,
+  caches its frames by position for 30 minutes, and answers only while a
+  Google server key is set.
 
-- The OpenAI HUD summary, Google Places and adsb.lol calls time out with 504.
-  Provider error text and exception messages no longer reach the browser, and
-  failed Places answers are not cacheable.
+- The OpenAI HUD summary, Google Places and adsb.lol calls time out instead of
+  waiting on a stalled provider. Provider error text and exception messages no
+  longer reach the browser, and failed Places answers are not cacheable.
 
 - Every upstream response body is size-capped, and AISStream messages are
   capped at 1 MiB.

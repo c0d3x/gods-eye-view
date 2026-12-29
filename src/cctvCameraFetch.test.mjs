@@ -2,11 +2,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import {
-  CameraRedirectError,
   cameraTransport,
-  fetchCameraResponse,
-  hlsCameraTransport,
-  mediaTypeKind,
+  createCameraTransports,
 } from '../server/providers/cctv/camera-fetch.js';
 import {
   fetchCctvImageFromUpstream,
@@ -35,61 +32,28 @@ async function cameraHost(t, routes) {
   return { origin: `http://127.0.0.1:${server.address().port}`, hits };
 }
 
-test('only raster images, video and HLS playlists are relayable', () => {
-  assert.equal(mediaTypeKind('image/jpeg'), 'image');
-  assert.equal(mediaTypeKind('IMAGE/PNG; charset=binary'), 'image');
-  assert.equal(mediaTypeKind('video/mp4'), 'video');
-  assert.equal(mediaTypeKind('video/MP2T'), 'video');
-  assert.equal(mediaTypeKind('application/vnd.apple.mpegurl'), 'video');
-  assert.equal(mediaTypeKind('application/x-mpegURL'), 'video');
-  for (const type of [
-    'image/svg+xml',
-    'text/html',
-    'text/html; charset=utf-8',
-    'application/json',
-    'multipart/x-mixed-replace; boundary=frame',
-    'application/octet-stream',
-    '',
-    null,
-  ]) {
-    assert.equal(mediaTypeKind(type), null, String(type));
-  }
-});
+const FEED = { id: 'feed' };
+const CONFIGURED = { id: 'configured', localConfig: true };
 
-test('a video feed may send video without naming its type', () => {
-  for (const type of [
-    'application/octet-stream',
-    'binary/octet-stream',
-    'application/mp4',
-    '',
-    null,
-  ]) {
-    assert.equal(
-      mediaTypeKind(type, { videoFeed: true }),
-      'video',
-      String(type),
-    );
-  }
-  assert.equal(mediaTypeKind('application/mpegurl'), 'video');
-  for (const type of ['text/html', 'image/svg+xml', 'application/json']) {
-    assert.equal(mediaTypeKind(type, { videoFeed: true }), null, type);
-  }
-});
-
-test('a configured camera may redirect within its own origin', async (t) => {
+test('a configured camera may redirect within its own origin, and a transport never follows one itself', async (t) => {
   const camera = await cameraHost(t, {
     '/cam': [302, { Location: '/frame.jpg' }, ''],
     '/frame.jpg': [200, { 'Content-Type': 'image/jpeg' }, 'jpeg'],
   });
-  const response = await fetchCameraResponse(`${camera.origin}/cam`, {
-    fetchImpl: cameraTransport({ localOrigin: camera.origin }),
+  const fetchImpl = cameraTransport({ localOrigin: camera.origin });
+  const hop = await fetchImpl(`${camera.origin}/cam`, { redirect: 'follow' });
+  assert.equal(hop.status, 302);
+  await hop.body?.cancel();
+
+  const response = await fetchCctvMediaUpstream(`${camera.origin}/cam`, {
+    fetchImpl,
   });
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'jpeg');
-  assert.deepEqual(camera.hits, ['/cam', '/frame.jpg']);
+  assert.deepEqual(camera.hits, ['/cam', '/cam', '/frame.jpg']);
 });
 
-test('a redirect to a private address is refused before it is followed', async (t) => {
+test('a redirect off a configured camera is refused before it is followed', async (t) => {
   const other = await cameraHost(t, {
     '/': [200, { 'Content-Type': 'image/jpeg' }, 'private'],
   });
@@ -98,15 +62,16 @@ test('a redirect to a private address is refused before it is followed', async (
     `${other.origin}/`,
     'http://[::1]/',
     'http://10.0.0.1/',
+    'file:///etc/passwd',
   ]) {
     const camera = await cameraHost(t, {
       '/cam': [302, { Location: location }, ''],
     });
     await assert.rejects(
-      fetchCameraResponse(`${camera.origin}/cam`, {
+      fetchCctvMediaUpstream(`${camera.origin}/cam`, {
         fetchImpl: cameraTransport({ localOrigin: camera.origin }),
       }),
-      PrivateAddressError,
+      /redirect refused/,
       location,
     );
   }
@@ -117,97 +82,46 @@ test('a camera from a live feed must resolve to public addresses', async (t) => 
   const camera = await cameraHost(t, {
     '/cam': [200, { 'Content-Type': 'image/jpeg' }, 'jpeg'],
   });
-  await assert.rejects(
-    fetchCameraResponse(`${camera.origin}/cam`),
-    PrivateAddressError,
-  );
+  const { forSource } = createCameraTransports();
+  const url = `${camera.origin}/cam`;
+  await assert.rejects(forSource(FEED, url)(url), PrivateAddressError);
+  // No source at all, a source this server does not know, is a feed camera.
+  await assert.rejects(forSource(null, url)(url), PrivateAddressError);
   assert.deepEqual(camera.hits, []);
+
+  const privateName = createCameraTransports({
+    lookup: async () => [{ address: '10.0.0.5', family: 4 }],
+  });
   await assert.rejects(
-    fetchCameraResponse('https://camera.example/cam', {
-      fetchImpl: cameraTransport({
-        lookup: async () => [{ address: '10.0.0.5', family: 4 }],
-      }),
-    }),
+    privateName.forSource(
+      FEED,
+      'https://camera.example/cam',
+    )('https://camera.example/cam'),
     PrivateAddressError,
   );
 });
 
 test('every hop of a feed camera is checked, then pinned to the checked address', async () => {
-  const addresses = {
-    'camera.example': '93.184.216.34',
-    'cdn.example': '93.184.216.35',
-    'internal.example': '10.0.0.1',
-  };
-  const lookup = async (host) => [{ address: addresses[host], family: 4 }];
+  // The name answers a public address first and a private one on the redirect.
+  const answers = ['93.184.216.34', '10.0.0.1'];
   const requested = [];
-  const request = async (target, init, pinned) => {
-    requested.push([target.href, pinned[0].address]);
-    assert.equal(init.redirect, 'manual');
-    if (target.pathname === '/private') {
+  const { forSource } = createCameraTransports({
+    lookup: async () => [{ address: answers.shift(), family: 4 }],
+    request: async (target, init, pinned) => {
+      requested.push([target.href, pinned[0].address]);
+      assert.equal(init.redirect, 'manual');
       return new Response(null, {
         status: 302,
-        headers: { Location: 'http://internal.example/secret' },
+        headers: { Location: '/moved.jpg' },
       });
-    }
-    if (target.pathname === '/cdn') {
-      return new Response(null, {
-        status: 307,
-        headers: { Location: 'https://cdn.example/frame.jpg' },
-      });
-    }
-    return new Response('jpeg', { headers: { 'Content-Type': 'image/jpeg' } });
-  };
-  const fetchImpl = cameraTransport({ lookup, request });
-
+    },
+  });
+  const url = 'https://camera.example/cam';
   await assert.rejects(
-    fetchCameraResponse('https://camera.example/private', { fetchImpl }),
+    fetchCctvMediaUpstream(url, { fetchImpl: forSource(FEED, url) }),
     PrivateAddressError,
   );
-  assert.deepEqual(requested, [
-    ['https://camera.example/private', '93.184.216.34'],
-  ]);
-
-  const response = await fetchCameraResponse('https://camera.example/cdn', {
-    fetchImpl,
-  });
-  assert.equal(await response.text(), 'jpeg');
-  assert.deepEqual(requested.slice(1), [
-    ['https://camera.example/cdn', '93.184.216.34'],
-    ['https://cdn.example/frame.jpg', '93.184.216.35'],
-  ]);
-});
-
-test('redirects stop after three hops, without a Location, or off http', async (t) => {
-  const camera = await cameraHost(t, {
-    '/loop': [302, { Location: '/loop' }, ''],
-    '/nowhere': [302, {}, ''],
-    '/file': [302, { Location: 'file:///etc/passwd' }, ''],
-    '/credentials': [302, { Location: 'http://user:pass@cdn.example/' }, ''],
-  });
-  const fetchImpl = cameraTransport({ localOrigin: camera.origin });
-  await assert.rejects(
-    fetchCameraResponse(`${camera.origin}/loop`, { fetchImpl }),
-    CameraRedirectError,
-  );
-  // The first request and three redirects.
-  assert.equal(camera.hits.filter((hit) => hit === '/loop').length, 4);
-  for (const path of ['/nowhere', '/file', '/credentials']) {
-    await assert.rejects(
-      fetchCameraResponse(`${camera.origin}${path}`, { fetchImpl }),
-      CameraRedirectError,
-      path,
-    );
-  }
-});
-
-test('an abort stops a lookup that never answers', async () => {
-  const controller = new AbortController();
-  const pending = fetchCameraResponse('https://camera.example/cam', {
-    signal: controller.signal,
-    fetchImpl: cameraTransport({ lookup: () => new Promise(() => {}) }),
-  });
-  controller.abort(new Error('deadline passed'));
-  await assert.rejects(pending, /deadline passed/);
+  assert.deepEqual(requested, [[url, '93.184.216.34']]);
 });
 
 test('frames and media of a feed camera never reach a private address', async (t) => {
@@ -215,32 +129,19 @@ test('frames and media of a feed camera never reach a private address', async (t
     '/frame.jpg': [200, { 'Content-Type': 'image/jpeg' }, 'jpeg'],
   });
   const url = `${camera.origin}/frame.jpg`;
-  assert.equal(await fetchCctvImageFromUpstream(url), null);
-  await assert.rejects(fetchCctvMediaUpstream(url), PrivateAddressError);
+  const { forSource } = createCameraTransports();
+  const feed = { fetchImpl: forSource(FEED, url) };
+  assert.equal(await fetchCctvImageFromUpstream(url, feed), null);
+  await assert.rejects(fetchCctvMediaUpstream(url, feed), PrivateAddressError);
   assert.deepEqual(camera.hits, []);
 
   // The same camera from the operator's own config is fetched as configured.
-  const frame = await fetchCctvImageFromUpstream(url, { localConfig: true });
+  const configured = { fetchImpl: forSource(CONFIGURED, url) };
+  const frame = await fetchCctvImageFromUpstream(url, configured);
   assert.equal(frame?.ok, true);
   assert.equal(frame.body.toString(), 'jpeg');
-  const media = await fetchCctvMediaUpstream(url, { localConfig: true });
+  const media = await fetchCctvMediaUpstream(url, configured);
   assert.equal(await media.text(), 'jpeg');
-});
-
-test('a frame refuses SVG even from a configured camera', async (t) => {
-  const camera = await cameraHost(t, {
-    '/drawing': [
-      200,
-      { 'Content-Type': 'image/svg+xml' },
-      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
-    ],
-  });
-  assert.equal(
-    await fetchCctvImageFromUpstream(`${camera.origin}/drawing`, {
-      localConfig: true,
-    }),
-    null,
-  );
 });
 
 test('the HLS puller reaches a private address only for a configured camera', async (t) => {
@@ -253,17 +154,13 @@ test('the HLS puller reaches a private address only for a configured camera', as
     ],
   });
   const url = `${camera.origin}/live.m3u8`;
-  await assert.rejects(
-    fetchHlsBytes(url, {
-      fetchImpl: hlsCameraTransport(new Set()),
-      maxBytes: 1024,
-    }),
-    PrivateAddressError,
-  );
+  const transports = createCameraTransports();
+  const pull = () =>
+    fetchHlsBytes(url, { fetchImpl: transports.hls, maxBytes: 1024 });
+  await assert.rejects(pull, PrivateAddressError);
+  transports.openHls(FEED, url);
+  await assert.rejects(pull, PrivateAddressError);
   assert.deepEqual(camera.hits, []);
-  const bytes = await fetchHlsBytes(url, {
-    fetchImpl: hlsCameraTransport(new Set([camera.origin])),
-    maxBytes: 1024,
-  });
-  assert.equal(Buffer.from(bytes).toString('utf8'), playlist);
+  transports.openHls(CONFIGURED, url);
+  assert.equal(Buffer.from(await pull()).toString('utf8'), playlist);
 });

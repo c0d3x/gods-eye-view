@@ -88,9 +88,12 @@ export function sanitizeDebugValue(value, depth = 0, maxDepth = MAX_DEPTH) {
   for (const [key, item] of Object.entries(value)) {
     // A parsed `__proto__` key would reassign the copy's prototype.
     if (key === '__proto__') continue;
-    output[key] = isSecretLikeKey(key)
-      ? '[Redacted]'
-      : sanitizeDebugValue(item, depth + 1, maxDepth);
+    // A token count (`input_tokens`) is a number; a token never is.
+    const count = typeof item === 'number' && /tokens$/i.test(key);
+    output[key] =
+      isSecretLikeKey(key) && !count
+        ? '[Redacted]'
+        : sanitizeDebugValue(item, depth + 1, maxDepth);
   }
   return output;
 }

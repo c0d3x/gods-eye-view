@@ -26,7 +26,7 @@ export function panelBuildConfig(config) {
       cssCodeSplit: false,
       rolldownOptions: {
         ...config.build?.rolldownOptions,
-        output: { inlineDynamicImports: true },
+        output: { codeSplitting: false },
       },
     },
   };

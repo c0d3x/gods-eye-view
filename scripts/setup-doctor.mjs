@@ -22,7 +22,7 @@ import {
 const ROOT = projectRoot(import.meta.url);
 
 /** Credential sources that only ./scripts/dev-fresh.sh reads. */
-const LAUNCHER_SOURCES = new Set(['macOS Keychain', 'OpenSky credentials file']);
+const LAUNCHER_SOURCES = new Set(['macOS Keychain']);
 
 // The checks live in scripts/lib/setup-checks.mjs.
 export {
@@ -38,9 +38,7 @@ export {
 };
 export { lockfileSpecifiers } from './lib/setup-checks.mjs';
 const OPENSKY_AUTH_MODE_DEFAULT = 'oauth';
-// OpenSky accepts only OAuth client credentials, so the retired basic and auto
-// modes mean oauth, as they do in the proxy and the launcher.
-const OPENSKY_AUTH_MODES = new Set(['oauth', 'anon']);
+const OPENSKY_AUTH_MODES = new Set(['basic', 'oauth', 'auto', 'anon']);
 
 // The provider keys and their Keychain items live in scripts/lib/credentials.mjs.
 export { CREDENTIALS };
@@ -54,14 +52,11 @@ export function classifyNodeVersion(version = process.versions.node) {
   const [major = 0, minor = 0, patch = 0] = String(version).split('.').map(Number);
   // The Node 24 floor of engines.node in package.json.
   const atLeast24Floor = minor > 22 || (minor === 22 && patch >= 1);
-  if (major === 24 && atLeast24Floor) {
-    return { level: 'ok', summary: 'supported LTS and calibrated for release gates' };
-  }
-  if (major === 26) {
-    return { level: 'ok', summary: 'supported LTS and calibrated for release gates' };
+  if (major === 26 || (major === 24 && atLeast24Floor)) {
+    return { level: 'ok', summary: 'supported LTS' };
   }
   if (major === 25) {
-    return { level: 'warn', summary: 'usable but EOL; allocation benchmarks will be skipped' };
+    return { level: 'warn', summary: 'usable but EOL' };
   }
   if (major < 24 || (major === 24 && !atLeast24Floor)) {
     return { level: 'error', summary: 'too old; install Node 24.22.1 or newer' };
@@ -155,8 +150,8 @@ export function resolveCredential(spec, {
   if (isConfiguredValue(environment[spec.name])) return { configured: true, source: 'environment' };
   if (authoritativeEnvironment && environmentDefinesKey) return { configured: false, source: null };
   if (isConfiguredValue(readDoctorDotenvValue(spec.name, rootDir))) return { configured: true, source: 'dotenv files' };
-  // dev-fresh.sh reads OPENSKY_CREDENTIALS_FILE after the dotenv files and
-  // before the Keychain.
+  // The server and dev-fresh.sh read OPENSKY_CREDENTIALS_FILE after the dotenv
+  // files and before the Keychain.
   if (isConfiguredValue(credentialsFile[spec.name])) return { configured: true, source: 'OpenSky credentials file' };
   if (includeKeychain && spec.keychain.some(([service, account]) => keychainLookup(service, account))) {
     return { configured: true, source: 'macOS Keychain' };
@@ -174,9 +169,15 @@ export function buildCapabilitySummary(
   const openSkyMode = OPENSKY_AUTH_MODES.has(requestedOpenSkyMode)
     ? requestedOpenSkyMode
     : OPENSKY_AUTH_MODE_DEFAULT;
-  const flights = openSkyMode !== 'anon' && hasOAuthCredentials
-    ? 'OpenSky OAuth credentials present (runtime mode and validity not verified)'
-    : 'OpenSky keyless anonymous access (rate-limited)';
+  const flights = openSkyMode === 'anon'
+    ? 'OpenSky keyless anonymous access (rate-limited)'
+    : openSkyMode === 'basic'
+      ? 'OpenSky Basic mode selected: OpenSky retired username/password sign-in, so flights load anonymously (rate-limited)'
+      : openSkyMode === 'auto'
+        ? 'OpenSky auto mode selected (runtime credential choice and validity not verified)'
+        : hasOAuthCredentials
+          ? 'OpenSky OAuth credentials present (runtime mode and validity not verified)'
+          : 'OpenSky keyless anonymous access (rate-limited)';
   const route = selectMapStartupRoute({
     googleApiKey: configured('GOOGLE_MAPS_API_KEY') ? 'configured' : '',
     cesiumToken: configured('CESIUM_ION_TOKEN') ? 'configured' : '',
@@ -201,13 +202,12 @@ export function buildCapabilitySummary(
 }
 
 /**
- * Diagnose this checkout. `includeKeychain` and `includeCredentialsFile` add
- * the sources only ./scripts/dev-fresh.sh reads; `developerChecks` adds the
- * port, Git hook and QA browser checks, which a Pinokio install has no use for.
+ * Diagnose this checkout. `includeKeychain` adds the Keychain, which only
+ * ./scripts/dev-fresh.sh reads; `developerChecks` adds the port, Git hook and
+ * QA browser checks, which a Pinokio install has no use for.
  */
 export async function inspectSetup({
   includeKeychain = true,
-  includeCredentialsFile = includeKeychain,
   authoritativeEnvironment = false,
   developerChecks = true,
   environment = process.env,
@@ -232,11 +232,11 @@ export async function inspectSetup({
     ? { available: true, version: pnpmVersion, ...checkPnpmVersion(pnpmVersion, packageManager) }
     : { available: false, version: null };
 
-  // The launcher reads the credentials file only in oauth mode.
+  // The anonymous modes read no credentials file.
   const openSkyMode = setting('OPENSKY_AUTH_MODE');
-  const credentialsFilePath = includeCredentialsFile && openSkyMode.toLowerCase() !== 'anon'
-    ? setting('OPENSKY_CREDENTIALS_FILE')
-    : '';
+  const credentialsFilePath = ['anon', 'basic'].includes(openSkyMode.toLowerCase())
+    ? ''
+    : setting('OPENSKY_CREDENTIALS_FILE');
   const credentialsFile = credentialsFilePath
     ? { path: credentialsFilePath, ...readOpenSkyCredentialsFile(credentialsFilePath, rootDir) }
     : null;

@@ -1,8 +1,6 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-  "extends": [
-    "./biome-baseline.json"
-  ],
+  "extends": ["./biome-baseline.json"],
   "files": {
     "includes": [
       "*.js",
@@ -22,7 +20,9 @@
       "src/**/*.js",
       "src/**/*.mjs",
       "tools/**/*.js",
-      "tools/**/*.mjs"
+      "tools/**/*.mjs",
+      "!config/cctv_sources.world-image-cameras.json",
+      "!scripts/fixtures/stub-boot/recording.json"
     ]
   },
   "formatter": {

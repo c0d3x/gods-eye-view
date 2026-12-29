@@ -1,156 +1,104 @@
+// KEY REQUIRED names the missing key and offers the way into Provider Settings.
+import '../testSupport/registerDom.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { initKeySetup } from '../keySetup.js';
-import { KEY_SETUP_OPEN_EVENT, keyRequiredDetail } from '../keySetupRequest.js';
-import { ShellFeedback } from './shellFeedback.js';
+import { createPinia } from 'pinia';
+import { createApp, nextTick } from 'vue';
+import {
+  aggregateLayerLoading,
+  createLoadingFeedbackState,
+  presentLoadingFeedback,
+  reduceLoadingFeedback,
+} from '../loadingFeedback.js';
+import { localizeLoadingPresentation } from './shellFeedback.js';
+import { useProviderSettingsStore } from './stores/providerSettings.js';
+import { useStatusStore } from './stores/status.js';
+import SceneChromeView from './views/SceneChromeView.vue';
 
-function fakeElement() {
-  const classes = new Set();
-  return Object.assign(new EventTarget(), {
-    dataset: {},
-    hidden: true,
-    textContent: '',
-    classList: {
-      add: (name) => classes.add(name),
-      remove: (name) => classes.delete(name),
-      contains: (name) => classes.has(name),
-    },
-    querySelector: () => null,
-    setAttribute() {},
-    remove() {},
-  });
-}
-
-function withShellGlobals(nodes, run) {
-  const saved = {
-    document: globalThis.document,
-    setInterval: globalThis.setInterval,
-    clearInterval: globalThis.clearInterval,
-  };
-  globalThis.document = Object.assign(new EventTarget(), {
-    hidden: false,
-    getElementById: (id) => nodes.get(id) || null,
-  });
-  globalThis.setInterval = () => 1;
-  globalThis.clearInterval = () => {};
-  try {
-    return run(globalThis.document);
-  } finally {
-    Object.assign(globalThis, saved);
-  }
-}
-
-const enabling = {
+const firms = (fields) => ({
   id: 'firms',
   name: 'NASA FIRMS',
   requiresKeyId: 'firms',
-  lifecycleState: 'enabling',
-  stats: { loading: true },
-};
-const keyless = {
-  id: 'firms',
-  name: 'NASA FIRMS',
-  requiresKeyId: 'firms',
-  enabled: true,
-  lifecycleState: 'enabled',
   stats: { loading: false, keyRequired: true, error: 'KEY REQUIRED' },
-};
+  ...fields,
+});
 
-function settleKeyless(feedback, layers) {
-  layers.current = [enabling];
-  feedback._updateGlobalLoadingFeedback(0);
-  feedback._updateGlobalLoadingFeedback(200);
-  layers.current = [keyless];
-  feedback._updateGlobalLoadingFeedback(300);
+/** The banner after one layer went from `before` to `after`. */
+function settled(before, after) {
+  const first = aggregateLayerLoading([before]);
+  let state = reduceLoadingFeedback(createLoadingFeedbackState(), first, 0);
+  state = reduceLoadingFeedback(state, first, 200);
+  const last = aggregateLayerLoading([after]);
+  state = reduceLoadingFeedback(state, last, 400);
+  return presentLoadingFeedback(state, last, 400);
 }
 
-test('KEY REQUIRED shows ADD KEY where Provider Settings exists, and asks it to open', () => {
-  const nodes = new Map(
-    [
-      'global-loading-status',
-      'global-loading-detail',
-      'global-loading-action',
-      'key-setup',
-    ].map((id) => [id, fakeElement()]),
+const enabling = (fields) =>
+  firms({ lifecycleState: 'enabling', stats: { loading: true }, ...fields });
+const enabled = (fields) =>
+  firms({ enabled: true, lifecycleState: 'enabled', ...fields });
+
+test('a layer that only lacks its key names it from the key registry', () => {
+  const view = settled(enabling(), enabled());
+  assert.deepEqual(view, {
+    state: 'key-required',
+    label: 'KEY REQUIRED',
+    detail: '',
+    requiresKeyId: 'firms',
+  });
+  assert.match(localizeLoadingPresentation(view).detail, /FIRMS_MAP_KEY/);
+});
+
+test('a layer that does not say which key it needs gets no guess', () => {
+  const view = settled(
+    enabling({ requiresKeyId: undefined }),
+    enabled({ requiresKeyId: undefined }),
   );
-  withShellGlobals(nodes, (document) => {
-    const layers = { current: [] };
-    const feedback = new ShellFeedback({ readLayers: () => layers.current });
-    settleKeyless(feedback, layers);
-    const status = nodes.get('global-loading-status');
-    const action = nodes.get('global-loading-action');
-    assert.equal(status.dataset.state, 'needs-key');
-    assert.equal(
-      nodes.get('global-loading-detail').textContent,
-      'Needs FIRMS_MAP_KEY',
-    );
-    assert.equal(action.hidden, false);
-
-    let requests = 0;
-    document.addEventListener(KEY_SETUP_OPEN_EVENT, () => requests++);
-    action.dispatchEvent(new Event('click'));
-    assert.equal(requests, 1);
-
-    // Once the banner dwells out, the button goes with it.
-    feedback._updateGlobalLoadingFeedback(300 + 60_000);
-    assert.equal(status.hidden, true);
-    assert.equal(action.hidden, true);
-
-    feedback.destroy();
-    action.dispatchEvent(new Event('click'));
-    assert.equal(requests, 1, 'teardown releases the button');
-  });
+  assert.equal(view.label, 'KEY REQUIRED');
+  assert.equal(view.requiresKeyId, null);
+  assert.equal(localizeLoadingPresentation(view).detail, '');
 });
 
-test('KEY REQUIRED offers no button where Provider Settings does not exist', () => {
-  const nodes = new Map(
-    [
-      'global-loading-status',
-      'global-loading-detail',
-      'global-loading-action',
-    ].map((id) => [id, fakeElement()]),
+test('turning off a keyless layer reports LIVE DATA OFF, not KEY REQUIRED', () => {
+  const view = settled(
+    firms({ enabled: true, lifecycleState: 'disabling' }),
+    firms({ enabled: false, lifecycleState: 'disabled' }),
   );
-  withShellGlobals(nodes, () => {
-    const layers = { current: [] };
-    const feedback = new ShellFeedback({ readLayers: () => layers.current });
-    settleKeyless(feedback, layers);
-    assert.equal(nodes.get('global-loading-status').dataset.state, 'needs-key');
-    assert.equal(nodes.get('global-loading-action').hidden, true);
-    feedback.destroy();
-  });
+  assert.equal(view.label, 'LIVE DATA OFF');
 });
 
-test('Provider Settings opens on a key-setup request until it is torn down', async () => {
-  const chip = fakeElement();
-  const root = fakeElement();
-  const documentRef = Object.assign(new EventTarget(), {
-    getElementById: (id) =>
-      ({ 'key-setup-chip': chip, 'key-setup': root })[id] || null,
-  });
-  const controller = new AbortController();
-  const setup = await initKeySetup({
-    documentRef,
-    signal: controller.signal,
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ({ keys: [], total: 1, setCount: 0 }),
-    }),
-  });
-  assert.ok(setup, 'the surface initialised');
-  assert.equal(root.hidden, true);
-  documentRef.dispatchEvent(new CustomEvent(KEY_SETUP_OPEN_EVENT));
-  assert.equal(root.hidden, false);
+test('the banner has an ADD button only where Provider Settings exists', async (t) => {
+  document.body.replaceChildren();
+  const pinia = createPinia();
+  const app = createApp(SceneChromeView).use(pinia);
+  app.mount(document.body.appendChild(document.createElement('div')));
+  t.after(() => app.unmount());
+  const status = useStatusStore(pinia);
+  const settings = useProviderSettingsStore(pinia);
+  const button = () => document.getElementById('global-loading-action');
+  const banner = localizeLoadingPresentation(settled(enabling(), enabled()));
 
-  setup.close();
-  root.hidden = true;
-  controller.abort();
-  documentRef.dispatchEvent(new CustomEvent(KEY_SETUP_OPEN_EVENT));
-  assert.equal(root.hidden, true, 'a destroyed surface ignores the request');
-});
+  status.publishLoading({ ...banner, hidden: false });
+  await nextTick();
+  assert.match(
+    document.getElementById('global-loading-detail').textContent,
+    /FIRMS_MAP_KEY/,
+  );
+  assert.equal(button(), null, 'no Provider Settings, so nowhere to add it');
 
-test('the banner names the key from the registry, and never guesses', () => {
-  assert.equal(keyRequiredDetail('firms'), 'Needs FIRMS_MAP_KEY');
-  assert.equal(keyRequiredDetail('google-maps-server'), '', 'hidden entry');
-  assert.equal(keyRequiredDetail('no-such-key'), '');
-  assert.equal(keyRequiredDetail(null), '');
+  let opened = 0;
+  settings.publish({ ready: true });
+  settings.connect({ open: () => (opened += 1) });
+  await nextTick();
+  button().click();
+  assert.equal(opened, 1);
+
+  // Once the banner moves on, the button goes with it.
+  status.publishLoading({
+    state: 'complete',
+    label: 'LOAD COMPLETE',
+    detail: '',
+  });
+  await nextTick();
+  assert.equal(button(), null);
 });

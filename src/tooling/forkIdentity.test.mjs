@@ -10,6 +10,7 @@ import { promises as fsp, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { OVERPASS_USER_AGENT } from '../../server/providers/overpass/constants.js';
+import { createNominatimGate } from '../../server/providers/regional/nominatimGate.js';
 import { createNominatimSearchProvider } from '../../server/providers/regional/place.js';
 import { celestrakProxy } from '../../server/providers/space/celestrak.js';
 import { PROJECT_URL } from '../data/projectUrl.js';
@@ -32,7 +33,10 @@ const UPSTREAM_FILES = [
   /^CHANGELOG\.md$/,
   /^THIRD_PARTY_NOTICES\.md$/,
   // Fixture remote URLs for the Pinokio updater.
-  /^src\/pinokioUpdatePreview\.test\.mjs$/,
+  /^src\/tooling\/pinokioUpdatePreview\.test\.mjs$/,
+  // Upstream's release notes in the making, and its merge announcements.
+  /^changelog\.d\//,
+  /^\.github\/workflows\/discord-merged-pr\.yml$/,
 ];
 
 /**
@@ -54,11 +58,23 @@ const CREDITS = {
     AUTHOR,
     /https:\/\/www\.youtube\.com\/@bilawalsidhu/g,
     /https:\/\/x\.com\/bilawalsidhu\/status\/\d+/g,
+    // The badge for upstream's place on GitHub Trending.
+    /https:\/\/www\.star-history\.com\/\?type=date&repos=bilawalsidhu%2Fgods-eye-view/g,
     // The Pinokio listing installs upstream; the README says so.
     /https:\/\/pinokio\.co\/apps\/github-com-bilawalsidhu-gods-eye-view/g,
   ],
   'CONTRIBUTING.md': [FORK_NOTE, AUTHOR],
-  'docs/CURRENT-STATE.md': [/a fork of `bilawalsidhu\/gods-eye-view`/g],
+  // Upstream's own document, taken as it is (docs/UPSTREAM-SYNC.md).
+  'docs/CURRENT-STATE.md': [
+    /public URLs use the `bilawalsidhu\/gods-eye-view`/g,
+  ],
+  // The first-run card's credits: the project's author and their pages.
+  'src/firstRunCopy.js': [
+    /'https:\/\/github\.com\/bilawalsidhu\/gods-eye-view'/g,
+    /'https:\/\/www\.youtube\.com\/@bilawalsidhu'/g,
+    /'https:\/\/x\.com\/bilawalsidhu'/g,
+    /'https:\/\/www\.linkedin\.com\/in\/bilawalsidhu'/g,
+  ],
   'docs/media/README.md': [
     /the existing public `bilawalsidhu\/gods-eye-view` repository/g,
   ],
@@ -83,10 +99,14 @@ test('the proxies give upstream APIs the fork as their contact point', async (t)
 
   const nominatim = [];
   const search = createNominatimSearchProvider({
-    requestJson: async (_url, options) => {
-      nominatim.push(options.headers);
-      return [];
-    },
+    gate: createNominatimGate({
+      settings: { endpoint: 'https://places.example/search', isPublic: false },
+      fetchImpl: async (_url, options) => {
+        nominatim.push(options.headers);
+        return Response.json([]);
+      },
+    }),
+    cache: { get: async () => null, set: async () => {} },
   });
   await search('fork identity', '');
   assert.deepEqual(nominatim, [
@@ -102,13 +122,33 @@ test('the proxies give upstream APIs the fork as their contact point', async (t)
   const celestrak = [];
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     celestrak.push(options.headers);
-    return new Response('ISS\n1 25544U fixture\n2 25544 fixture');
+    return Response.json([
+      {
+        OBJECT_NAME: 'ISS (ZARYA)',
+        OBJECT_ID: '1998-067A',
+        EPOCH: '2024-01-01T12:00:00.000000',
+        MEAN_MOTION: 15.50377579,
+        ECCENTRICITY: 0.0006703,
+        INCLINATION: 51.6416,
+        RA_OF_ASC_NODE: 247.4627,
+        ARG_OF_PERICENTER: 130.536,
+        MEAN_ANOMALY: 325.0288,
+        EPHEMERIS_TYPE: 0,
+        CLASSIFICATION_TYPE: 'U',
+        NORAD_CAT_ID: 25544,
+        ELEMENT_SET_NO: 999,
+        REV_AT_EPOCH: 43232,
+        BSTAR: 0.0003037,
+        MEAN_MOTION_DOT: 0.00016717,
+        MEAN_MOTION_DDOT: 0,
+      },
+    ]);
   });
   let handler;
   celestrakProxy().configureServer({
     middlewares: {
       use(_route, use) {
-        handler = use;
+        handler ??= use;
       },
     },
   });

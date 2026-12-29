@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCctvSource, createCctvLayer } from './index.js';
+import { bindFakeDraw } from '../../testSupport/fakeDrawPort.mjs';
 
 const camera = {
   id: 'pack/camera ?x',
@@ -83,11 +84,30 @@ test('frame and media URLs preserve registered camera identity and encoded metad
   );
   assert.equal(frame.searchParams.get('label'), camera.name);
   assert.equal(frame.searchParams.get('city'), camera.city);
-  assert.equal(frame.searchParams.get('lat'), '30.267000');
-  assert.equal(frame.searchParams.get('lon'), '-97.744000');
+  assert.equal(frame.searchParams.has('lat'), false);
+  assert.equal(frame.searchParams.has('lon'), false);
   assert.equal(frame.searchParams.get('heading'), '45');
   assert.equal(frame.searchParams.get('pitch'), '-12');
   assert.deepEqual([...media.searchParams.keys()], ['ts']);
+});
+
+test('media URLs carry the live-stream grant from the latest catalog', async () => {
+  let grant = '00000000-0000-4000-8000-000000000001';
+  const source = createCctvSource({
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ sources: [], hlsGrant: grant })),
+  });
+  const grantIn = () =>
+    new URL(
+      source.getMediaUrl(camera),
+      'https://example.test',
+    ).searchParams.get('grant');
+  await source.getCatalog();
+  assert.equal(grantIn(), grant);
+  // A restarted server issues a new grant; the next catalog read picks it up.
+  grant = '00000000-0000-4000-8000-000000000002';
+  await source.getCatalog();
+  assert.equal(grantIn(), grant);
 });
 
 test('camera construction is inert and destruction cancels a pending catalog and its visibility listener', async (t) => {
@@ -112,7 +132,7 @@ test('camera construction is inert and destruction cancels a pending catalog and
       setOverlayEntries: noop,
       setOverlaySourceVisible: noop,
     },
-    sprites: { registerSpriteCollection: noop },
+    sprites: {},
     activation: {},
     locations: {},
     picking: { unregisterPickOwner: noop },
@@ -136,9 +156,9 @@ test('camera construction is inert and destruction cancels a pending catalog and
   const a = createCctvLayer({ services, source });
   const b = createCctvLayer({ services, source });
   assert.equal(listeners.size, 0);
-  const viewer = {
-    scene: { primitives: { add: (value) => value, remove: () => true } },
-  };
+  const viewer = {};
+  const { unbind } = bindFakeDraw(viewer);
+  t.after(unbind);
   const initializing = a.init(viewer);
   assert.equal(listeners.size, 1);
   assert.equal(signal.aborted, false);
@@ -170,8 +190,85 @@ test('frames are read through the registered frame endpoint', async () => {
     '/api/cctv/frame/pack%2Fcamera%20%3Fx',
   );
   assert.equal(requested[0].cache, 'no-store');
+  assert.doesNotMatch(requested[0].url, /liveOnly=/);
+  await source.getFrame(camera, { liveOnly: true });
+  assert.equal(
+    new URL(requested[1].url, 'https://test.invalid').searchParams.get(
+      'liveOnly',
+    ),
+    '1',
+  );
   const failing = createCctvSource({
     fetchImpl: async () => new Response(null, { status: 502 }),
   });
   await assert.rejects(failing.getFrame(camera), /Camera frame HTTP 502/);
+});
+
+test('frame provenance admits the proxy kinds and leaves missing or unknown headers unknown', async () => {
+  for (const kind of [
+    'upstream-image',
+    'hls-pull',
+    'streetview',
+    'synthetic',
+    'other',
+    null,
+  ]) {
+    const source = createCctvSource({
+      fetchImpl: async () =>
+        new Response(new Uint8Array([1]), {
+          headers: {
+            'Content-Type': 'image/png',
+            ...(kind ? { 'X-CCTV-Source': kind } : {}),
+          },
+        }),
+    });
+    const frame = await source.getFrame(camera);
+    assert.equal(frame.sourceKind, kind === 'other' ? null : kind);
+  }
+});
+
+test('a frame says when the camera took it, or null when the response does not', async () => {
+  const taken = Date.UTC(2026, 11, 24, 6, 30);
+  for (const [header, capturedAt] of [
+    [String(taken), taken],
+    ['yesterday', null],
+    [null, null],
+  ]) {
+    const source = createCctvSource({
+      fetchImpl: async () =>
+        new Response(new Uint8Array([1]), {
+          headers: {
+            'Content-Type': 'image/png',
+            ...(header ? { 'X-CCTV-Frame-Time': header } : {}),
+          },
+        }),
+    });
+    assert.equal((await source.getFrame(camera)).capturedAt, capturedAt);
+  }
+});
+
+test('a level camera asks for pitch 0, and one without a pitch for the -10° default', () => {
+  const source = createCctvSource();
+  const pitch = (pitchDeg) =>
+    new URL(
+      source.getFrameUrl({ ...camera, pitchDeg }),
+      'https://example.test',
+    ).searchParams.get('pitch');
+  assert.equal(pitch(0), '0');
+  assert.equal(pitch(undefined), '-10');
+});
+
+test('refreshMediaUrl re-reads the catalog and returns a URL with the new grant', async () => {
+  let grant = 'one';
+  const source = createCctvSource({
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ sources: [], hlsGrant: grant }),
+    }),
+  });
+  await source.getCatalog();
+  assert.match(source.getMediaUrl({ id: 'c' }), /grant=one/);
+  grant = 'two';
+  assert.match(await source.refreshMediaUrl({ id: 'c' }), /grant=two/);
+  assert.match(source.getMediaUrl({ id: 'c' }), /grant=two/);
 });

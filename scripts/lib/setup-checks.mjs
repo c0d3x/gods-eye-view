@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 /** The port the dev server listens on when PORT is unset. */
@@ -341,13 +342,15 @@ export async function checkQaBrowser({
 }
 
 /**
- * Read the credentials JSON OpenSky issues for an API client the way
- * ./scripts/dev-fresh.sh does: clientId/clientSecret or client_id/client_secret.
+ * Read the credentials JSON OpenSky issues for an API client the way the
+ * OpenSky proxy does: `~` is the home directory, and the fields are
+ * clientId/clientSecret or client_id/client_secret.
  */
 export function readOpenSkyCredentialsFile(filePath, rootDir) {
+  const expanded = filePath.replace(/^~(?=$|[\\/])/, homedir());
   let raw;
   try {
-    raw = JSON.parse(readFileSync(path.resolve(rootDir, filePath), 'utf8'));
+    raw = JSON.parse(readFileSync(path.resolve(rootDir, expanded), 'utf8'));
   } catch (error) {
     return {
       state: error?.code === 'ENOENT' ? 'missing' : 'invalid',
@@ -381,12 +384,12 @@ export function checkOpenSky({
   retired = [],
 } = {}) {
   const requested = String(mode).trim().toLowerCase();
-  if (requested && requested !== 'oauth' && requested !== 'anon') {
+  if (requested && !['oauth', 'auto', 'anon'].includes(requested)) {
     return {
       level: 'warn',
       summary:
-        requested === 'basic' || requested === 'auto'
-          ? `OPENSKY_AUTH_MODE=${requested} relied on Basic auth, which OpenSky no longer accepts, so it means oauth`
+        requested === 'basic'
+          ? 'OPENSKY_AUTH_MODE=basic relied on Basic auth, which OpenSky no longer accepts, so flights use anonymous access'
           : `OPENSKY_AUTH_MODE=${requested} is not a mode, so it means oauth`,
       hint: 'Set OPENSKY_AUTH_MODE to oauth, or to anon for anonymous access.',
     };
@@ -404,9 +407,7 @@ export function checkOpenSky({
       return {
         level: 'warn',
         summary: `${file} does not exist`,
-        hint: credentialsFile.path.startsWith('~')
-          ? 'Write the full path: the launcher does not expand ~ in a value from a dotenv file.'
-          : 'Point it at the credentials.json OpenSky issued for your API client.',
+        hint: 'Point it at the credentials.json OpenSky issued for your API client.',
       };
     }
     return {

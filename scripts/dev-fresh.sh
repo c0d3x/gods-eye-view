@@ -44,7 +44,7 @@ CCTV_NSW_ENABLED="${CCTV_NSW_ENABLED:-1}"
 CCTV_NSW_MAX_SOURCES="${CCTV_NSW_MAX_SOURCES:-250}"
 CCTV_CALGARY_ENABLED="${CCTV_CALGARY_ENABLED:-1}"
 CCTV_CALGARY_MAX_SOURCES="${CCTV_CALGARY_MAX_SOURCES:-220}"
-CCTV_MAX_SOURCES="${CCTV_MAX_SOURCES:-4000}"
+CCTV_MAX_SOURCES="${CCTV_MAX_SOURCES:-7350}"
 
 # Capture which provider credentials genuinely came from the parent shell
 # before this launcher resolves dotenv and Keychain fallbacks. Only names are
@@ -63,6 +63,7 @@ KEY_SETUP_EXTERNAL_KEYS=()
 [[ -n "${OPENSKY_CLIENT_SECRET:-}" ]] && KEY_SETUP_EXTERNAL_KEYS+=(OPENSKY_CLIENT_SECRET)
 [[ -n "${LL2_API_TOKEN:-}" ]] && KEY_SETUP_EXTERNAL_KEYS+=(LL2_API_TOKEN)
 [[ -n "${MAPILLARY_CLIENT_TOKEN:-}" ]] && KEY_SETUP_EXTERNAL_KEYS+=(MAPILLARY_CLIENT_TOKEN)
+[[ -n "${OPENAQ_API_KEY:-}" ]] && KEY_SETUP_EXTERNAL_KEYS+=(OPENAQ_API_KEY)
 KEY_SETUP_EXTERNAL_KEYS_CSV="$(IFS=,; printf '%s' "${KEY_SETUP_EXTERNAL_KEYS[*]:-}")"
 
 # pnpm passes the arguments after the script name to it as they are; npm
@@ -151,11 +152,17 @@ resolve_opensky_credentials() {
   OPENSKY_AUTH_MODE="${OPENSKY_AUTH_MODE:-$(read_dotenv_value "OPENSKY_AUTH_MODE")}"
   OPENSKY_AUTH_MODE="$(printf '%s' "${OPENSKY_AUTH_MODE:-oauth}" | tr '[:upper:]' '[:lower:]')"
   OPENSKY_CREDENTIALS_FILE="${OPENSKY_CREDENTIALS_FILE:-$(read_dotenv_value "OPENSKY_CREDENTIALS_FILE")}"
+  # The proxy reads a leading ~ in this path as the home directory; so does this.
+  if [[ "${OPENSKY_CREDENTIALS_FILE}" == "~/"* ]]; then
+    OPENSKY_CREDENTIALS_FILE="${HOME}/${OPENSKY_CREDENTIALS_FILE:2}"
+  fi
   case "${OPENSKY_AUTH_MODE}" in
     oauth|anon) ;;
-    basic|auto)
-      echo "warning: OpenSky no longer accepts Basic auth; OPENSKY_AUTH_MODE='${OPENSKY_AUTH_MODE}' now means 'oauth'"
-      OPENSKY_AUTH_MODE="oauth"
+    # auto tries OAuth first and then anonymous access, as oauth does.
+    auto) OPENSKY_AUTH_MODE="oauth" ;;
+    basic)
+      echo "warning: OpenSky no longer accepts Basic auth; OPENSKY_AUTH_MODE='basic' now means anonymous access (set it to 'oauth' to use an API client)"
+      OPENSKY_AUTH_MODE="anon"
       ;;
     *)
       echo "warning: invalid OPENSKY_AUTH_MODE='${OPENSKY_AUTH_MODE}', defaulting to 'oauth'"
@@ -208,7 +215,7 @@ if [[ ! -f "$SOURCE_ROOT/src/data/cctv.js" ]]; then
 fi
 
 if ! grep -q "return createApplicationCatalog(" "$SOURCE_ROOT/src/standalone/catalog.js" || \
-   ! grep -q "^[[:space:]]*createApplicationCctv({" "$SOURCE_ROOT/src/app/constructCatalog.js"; then
+   ! grep -q "cctv: createApplicationCctv" "$SOURCE_ROOT/src/app/constructCatalog.js"; then
   echo "error: CCTV layer not wired in src/standalone/catalog.js"
   exit 1
 fi
@@ -268,8 +275,8 @@ case "${HOST}" in
 esac
 echo "Google Maps key source: ${GOOGLE_MAPS_API_KEY_SOURCE}"
 echo "Tip: after server starts, hard refresh browser (Cmd+Shift+R)."
-echo "The CCTV panel starts collapsed; open it from its header, or in browser console:"
-echo "localStorage.setItem('godsEyeView.v6.panelCollapsed.cctv-panel', '0'); location.reload();"
+echo "The Context panel opens by default; to start with it shut, in browser console:"
+echo "localStorage.setItem('godsEyeView.v6.panelCollapsed.global-context-panel', '1'); location.reload();"
 echo "OpenSky auth mode: ${OPENSKY_AUTH_MODE}"
 if [[ -n "${OPENSKY_CREDENTIALS_FILE}" ]]; then
   if [[ -f "${OPENSKY_CREDENTIALS_FILE}" ]]; then

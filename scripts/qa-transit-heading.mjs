@@ -1,11 +1,11 @@
 import puppeteer from 'puppeteer';
+import { chromeExecutablePath } from './qa-chrome.mjs';
 
 /** Prove parked and moving headings in the real scene, without live feeds. */
 export async function runTransitHeadingRegression(base, check) {
   const browser = await puppeteer.launch({
     headless: true,
-    executablePath:
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    executablePath: chromeExecutablePath(),
     args: ['--no-sandbox', '--disable-background-timer-throttling'],
   });
   try {
@@ -24,16 +24,20 @@ export async function runTransitHeadingRegression(base, check) {
       const app = window.__godsEyeView;
       await app.dataManager.setEnabled('transit', true, { source: 'qa' });
       const layer = app.dataManager.layers.get('transit').module;
-      layer._loadTransitFleetForTest(4, { lat: 42.3601, lon: -71.0589 }, 100);
-      const state = layer._transitStateForTest(),
-        parts = layer._transitPartsForTest();
+      layer.testing._loadTransitFleetForTest(
+        4,
+        { lat: 42.3601, lon: -71.0589 },
+        100,
+      );
+      const state = layer.testing._transitStateForTest(),
+        parts = layer.testing._transitPartsForTest();
       const { destroyTrack } = await import('/src/data/contactPlayback.js');
       const {
         initializePlayback,
         recordFix,
         updatePlayback,
         attachFloorToPlace,
-      } = await import('/src/layers/transit/movement.js');
+      } = await import('/src/data/transitMovement.js');
       // The first three are parked: held east, reported east only, unknown.
       for (let i = 0; i < 3; i++) {
         const entry = state._vehicles.get(`mbta:qa-${i}`);
@@ -76,7 +80,7 @@ export async function runTransitHeadingRegression(base, check) {
           scene = app.viewer.scene;
         const state = app.dataManager.layers
           .get('transit')
-          .module._transitStateForTest();
+          .module.testing._transitStateForTest();
         const mul = (m, v) =>
           [0, 1, 2, 3].map(
             (r) =>

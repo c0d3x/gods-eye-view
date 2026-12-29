@@ -1,0 +1,118 @@
+{
+  "vite-build": {
+    "modules": [
+      "build/api-request-guard.js",
+      "build/cesium.js",
+      "build/chunks.js",
+      "src/localRequestGate.mjs"
+    ],
+    "external": ["vite"]
+  },
+  "live-providers": {
+    "modules": ["server/providers/common/fetch.js"]
+  },
+  "place-providers": {
+    "modules": ["server/providers/common/fetch.js"]
+  },
+  "space-providers": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "traffic-provider": {
+    "modules": ["server/providers/common/disk-cache.js"]
+  },
+  "cctv-provider": {
+    "modules": [
+      "server/providers/cctv/street-view.js",
+      "server/providers/common/bounded-cache.js"
+    ]
+  },
+  "overpass-provider": {
+    "modules": [
+      "server/providers/common/disk-cache.js",
+      "src/data/projectUrl.js"
+    ]
+  },
+  "military-installations-provider": {
+    "modules": [
+      "server/providers/common/disk-cache.js",
+      "src/data/projectUrl.js"
+    ]
+  },
+  "regional-provider": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "openai-provider": {
+    "modules": ["src/data/projectUrl.js", "src/voice/debugRedaction.js"]
+  },
+  "live-observations": {
+    "modules": ["src/data/projectUrl.js", "src/sources/requestDeadline.js"]
+  },
+  "vessel-layer": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "launches-layer": {
+    "modules": ["src/sources/requestDeadline.js"]
+  },
+  "cctv-layer": {
+    "modules": ["src/sources/requestDeadline.js"]
+  },
+  "radio-layer": {
+    "modules": ["src/sources/requestDeadline.js"]
+  },
+  "cctv-source": {
+    "modules": ["src/sources/requestDeadline.js"]
+  },
+  "launches-source": {
+    "modules": ["src/sources/requestDeadline.js"]
+  },
+  "radio-source": {
+    "modules": ["src/sources/requestDeadline.js"]
+  },
+  "application-layer-construction": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "transit-provider": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "transit-source": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "rail-provider": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "rail-service": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "transit-service": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "tools-services": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "host-layer-parts": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "tools-services-core": {
+    "modules": ["src/data/projectUrl.js"]
+  },
+  "voice-connection": {
+    "modules": ["src/voice/debugRedaction.js"]
+  },
+  "application-tools-core": {
+    "modules": ["src/voice/debugRedaction.js"]
+  },
+  "application-components": {
+    "modules": [
+      "src/runtimeConfig.js",
+      "src/data/projectUrl.js",
+      "src/voice/debugRedaction.js"
+    ]
+  },
+  "terrain-provider": {
+    "modules": [
+      "server/providers/common/http.js",
+      "src/sources/httpBody.js",
+      "src/i18n/marker.js"
+    ]
+  }
+}

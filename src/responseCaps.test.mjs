@@ -103,7 +103,7 @@ test('terrain heights stop reading an upstream answer past the size cap', async 
     return body.response;
   });
   const request = install(
-    terrainHeightsProxy({ cacheDir }),
+    terrainHeightsProxy({ cachePath: path.join(cacheDir, 'terrain.json') }),
     '/api/terrain/heights',
   );
   const res = await request(
@@ -115,7 +115,7 @@ test('terrain heights stop reading an upstream answer past the size cap', async 
     assert.ok(stats.pulled <= 4 + 2, `${stats.pulled}`);
 });
 
-test('an adsbdb answer past the size cap is treated as a miss', async (t) => {
+test('an adsbdb answer past the size cap is a failed lookup, not buffered', async (t) => {
   const cacheDir = await temporaryDirectory(t);
   const body = streamed(64);
   t.mock.method(globalThis, 'fetch', async () => body.response);
@@ -124,8 +124,7 @@ test('an adsbdb answer past the size cap is treated as a miss', async (t) => {
     '/api/adsbdb',
   );
   const res = await request('/type/abcdef');
-  assert.equal(res.status, 200);
-  assert.deepEqual(JSON.parse(res.body), { found: false });
+  assert.equal(res.status, 503);
   assert.ok(body.stats.pulled <= 1 + 2, `${body.stats.pulled}`);
 });
 
@@ -203,6 +202,14 @@ test('server code reads every upstream body through a capped reader', async () =
     'server/providers/transit.js: res.end(await response.text());',
     // The MCP handler's own Response, built in-process.
     'server/mcp/plugin.js: res.end(Buffer.from(await response.arrayBuffer()));',
+    // The Data Library's own Response, built in-process.
+    'server/providers/library.js: const body = Buffer.from(await response.arrayBuffer());',
+    // Reached only when the camera sent no body at all.
+    'server/providers/cctv/media.js: const buf = Buffer.from(await upstream.arrayBuffer());',
+    // Reached only when there is no stream to read; its size is checked next.
+    'server/providers/common/http.js: const text = await upstream.text();',
+    // A WebSocket frame, bounded by the socket's maxPayload.
+    "server/providers/vessels/ais-stream-adapter.js: if (data && typeof data.text === 'function') return data.text();",
     // A test seam; terrain.js passes readResponseJsonCapped.
     'src/data/terrainHeightsProxy.js: readJson = (/** @type {Response} */ res) => res.json(),',
   ]);

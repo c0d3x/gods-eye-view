@@ -4,11 +4,12 @@ God's Eye View uses one of two auth modes for `/api/flights`:
 
 - `OPENSKY_AUTH_MODE=oauth` (default): OAuth2 client credentials, or anonymous
   access while no client is configured
-- `OPENSKY_AUTH_MODE=anon`: anonymous access, rate-limited
+- `OPENSKY_AUTH_MODE=auto` (OAuth when configured, otherwise anonymous)
+- `OPENSKY_AUTH_MODE=anon`
 
-OpenSky's REST API accepts only the OAuth2 client credentials flow; Basic
-authentication with a username and password is no longer accepted. The old
-`basic` and `auto` modes therefore mean `oauth`, with a warning at startup.
+`OPENSKY_AUTH_MODE=basic` is retired (see below).
+
+Reference: OpenSky REST API docs recommend OAuth2 Client Credentials flow.
 
 ## Quick Start (OAuth Client JSON)
 
@@ -42,6 +43,19 @@ Launchers resolve OAuth creds in this order:
 2. `OPENSKY_CREDENTIALS_FILE`
 3. Keychain (`opensky-network` / `client_id`, `client_secret`)
 
+The server itself reads 1 and 2, so `pnpm run dev`, `pnpm run preview` and
+Pinokio also work with only `OPENSKY_CREDENTIALS_FILE` set in `.env`, on any
+platform. It reads the file on each token refresh.
+
+## Basic Auth (Retired)
+
+OpenSky stopped accepting username/password (HTTP Basic) sign-in on
+2026-03-18; its API now takes only OAuth2 client credentials. With
+`OPENSKY_AUTH_MODE=basic` the server no longer sends `OPENSKY_USERNAME` /
+`OPENSKY_PASSWORD`: it requests anonymously (reason `basic_retired`) and
+logs once what to set instead. Create an API client on your OpenSky
+account page and use its `credentials.json` as above.
+
 ## Troubleshooting
 
 `pnpm run doctor` checks the auth mode, that both halves of the client are
@@ -57,4 +71,6 @@ Useful reasons:
 
 - `oauth_invalid_or_missing`: OAuth client not found/usable
 - `oauth_invalid_credentials`: OAuth client rejected by OpenSky
+- `missing_oauth_creds`: auto mode found no OAuth client
+- `basic_retired`: basic mode requested; answered anonymously
 - `rate_limited`: OpenSky throttling

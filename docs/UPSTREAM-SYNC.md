@@ -69,6 +69,9 @@ git log --oneline main..upstream/main   # what the merge brings in
 git merge --no-ff upstream/main
 ```
 
+The pre-commit hook skips merge commits, because Biome's safe fixes would
+rewrite upstream's files. Commit with `LEFTHOOK=0` if you amend the merge.
+
 Name the merge `Merge upstream bilawalsidhu/gods-eye-view into the fork`, and
 say in its body which upstream commits it brings in (for example "the 740
 upstream commits since 493acfc, through upstream PR #986"), what stands out
@@ -86,10 +89,14 @@ fork changes, and then fast-forwarded onto `main`.
 - **`package.json`**: take upstream's new dependencies, scripts and exports.
   Keep the fork's `homepage`, `repository` and `bugs`, `packageManager`, its
   scripts (`lint`, `format` and `format:check` through Biome, `baseline`,
-  `typecheck`, `knip`, `test:allocations` and `test:coverage`), Vite 8 without
+  `typecheck`, `knip` and `test:coverage`), Vite 8 without
   `vite-plugin-cesium`, and Cesium pinned at exactly `1.138.0`. Check
   `version` as well: an upstream release bump merges in like any other change,
   and the fork's version is its own.
+- **TypeScript**: two versions are installed. `typescript` is the 5.9 release
+  upstream pins, because its tests use that version's JavaScript API, and
+  `typescript-native` is TypeScript 7, which `scripts/typecheck.mjs` runs.
+  Follow upstream with the first and upgrade the second independently.
 - **Install scripts**: pnpm fails the install when a dependency has an install
   script that `allowBuilds` in `pnpm-workspace.yaml` has not reviewed. Decide
   for each new one and record why. When an upstream test imports a package
@@ -115,15 +122,27 @@ fork changes, and then fast-forwarded onto `main`.
   upstream's entries. With the `ours` merge driver enabled, the merge keeps
   it without a conflict. Add one entry under `[Unreleased]` that names what
   the merge brings in and links upstream's changelog at the merged commit.
+- **`changelog.d/`**: upstream's unreleased notes. Take them as they are; the
+  fork writes its own entries straight into `CHANGELOG.md`.
+- **Package boundaries**: take upstream's `scripts/package-boundaries.json`.
+  When a fork change makes one of its groups import another module, list that
+  module in `scripts/package-boundaries.local.json`, which the fork commits
+  and `pnpm run check:boundaries` reads.
+- **`Dockerfile`**: upstream's, installing with pnpm. Take its other changes.
+- **Tests**: when a fork change makes an upstream test fail, edit the
+  assertion in place and no more. Put the fork's own tests in files of their
+  own (such as `src/tooling/launchersFork.test.mjs`), so upstream can move or
+  rewrite its files without a conflict. Some of upstream's allocation tests
+  hold budgets measured on Node 24's V8; give those `{ nodeMajor: 24 }`
+  (`src/testSupport/predictableV8.mjs`), and CI's Node 24 jobs run them.
 - **Docs**: take upstream's new content and keep the fork's changes, which are
   mostly the pnpm commands, the fork's links and the Biome instructions.
-  `docs/CURRENT-STATE.md` is upstream's running log, and upstream adds a
-  section at its top with each change. The fork edits it only where a fork
-  change alters what it says, and keeps upstream's npm commands, which work
-  as they are, so its conflicts stay rare and small.
+  `docs/CURRENT-STATE.md`, upstream's running log, and `DATA_SOURCES.md`,
+  which `scripts/library.mjs` generates, are upstream's files: take them
+  whole.
 - **`.github/`**: `ci.yml` is upstream's workflow with the fork's changes:
-  pnpm, newer pinned actions, lint, type-check, knip, coverage and a separate
-  allocation-budget job. Take upstream's changes to it in their pnpm form and
+  pnpm, newer pinned actions, lint, type-check, knip and coverage on the
+  fork's Node version, and the unit tests again on Node 24 in four shards. Take upstream's changes to it in their pnpm form and
   keep the fork's. The Release, CodeQL, Scorecard, dependency review and
   nightly QA workflows, Dependabot, the code owners and the task issue form
   are the fork's own; keep them as they are. Upstream's other issue forms
@@ -154,6 +173,8 @@ fork changes, and then fast-forwarded onto `main`.
    pnpm run knip
    pnpm run build
    pnpm run check:boundaries
+   pnpm run library:check
+   pnpm run i18n
    ```
 
    Upstream's source-text tests read upstream's files. When one fails because

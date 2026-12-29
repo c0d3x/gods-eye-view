@@ -30,15 +30,24 @@ import {
   photonResultTypes,
   photonSearchUrl,
   selectPhotonFeature,
+  selectQualifiedFeature,
 } from './keylessGeocoder.js';
 import { geocodeNavigationMode } from './locations.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MOSCOW_RESPONSES = JSON.parse(
+  fs.readFileSync(
+    path.join(ROOT, 'src/data/fixtures/photon-moscow-search.json'),
+    'utf8',
+  ),
+);
 
 /** Photon's real answer for "Hanoi", trimmed to the fields we consume. */
 const HANOI = {
   geometry: { type: 'Point', coordinates: [105.854041, 21.0283334] },
   properties: {
+    osm_type: 'R',
+    osm_id: 1903516,
     osm_key: 'place',
     osm_value: 'city',
     type: 'city',
@@ -55,6 +64,7 @@ test('a city normalizes into the shape the Google path produces', () => {
   assert.equal(result.lat, 21.0283334);
   assert.equal(result.lng, 105.854041);
   assert.equal(result.label, 'Hà Nội, Việt Nam');
+  assert.deepEqual(result.osm, { type: 'relation', id: 1903516 });
   assert.deepEqual(result.types, ['locality']);
   assert.equal(geocodeNavigationMode(result.types), 'city-overview');
 });
@@ -78,6 +88,17 @@ test('a malformed or out-of-range extent yields no bounds rather than a bad box'
   assert.equal(photonExtentToBounds([1, 2, 3]), null);
   assert.equal(photonExtentToBounds([0, 95, 10, -95]), null, 'latitude past the pole');
   assert.equal(photonExtentToBounds([-200, 10, 10, 0]), null, 'longitude past the antimeridian');
+});
+
+test('a waterway keeps its area type and is marked a waterway', () => {
+  // Rivers have extents far larger than the water itself, so area callers
+  // must be able to tell them from lakes.
+  const river = photonResultTypes({ type: 'other', osm_key: 'waterway', osm_value: 'river' });
+  assert.ok(river.includes('natural_feature'));
+  assert.ok(river.includes('waterway'));
+  assert.equal(geocodeNavigationMode(river), 'area-overview');
+  const lake = photonResultTypes({ type: 'other', osm_key: 'water', osm_value: 'lake' });
+  assert.equal(lake.includes('waterway'), false);
 });
 
 test('area features keep an area type so the camera frames them, not a rooftop', () => {
@@ -115,6 +136,16 @@ test('a tag rule wins over the coarse class — a town square is not a city', ()
   const square = { type: 'locality', osm_key: 'place', osm_value: 'square' };
   assert.deepEqual(photonResultTypes(square), []);
   assert.equal(geocodeNavigationMode(photonResultTypes(square)), 'precise-place');
+});
+
+test('a city or town node is a city, whatever its coarse class', () => {
+  // Photon gives a city's centre node (place=city, no extent) the coarse class
+  // 'district', which framed Manchester as a neighbourhood.
+  for (const value of ['city', 'town']) {
+    const types = photonResultTypes({ type: 'district', osm_key: 'place', osm_value: value });
+    assert.deepEqual(types, ['locality'], `place=${value}`);
+    assert.equal(geocodeNavigationMode(types), 'city-overview');
+  }
 });
 
 test('an ordinary building stays a precise place', () => {
@@ -248,6 +279,58 @@ test('a biased near-miss is refused, and the unbiased answer is taken instead', 
   assert.equal(fetchImpl.urls.length, 2, 'the refused bias costs exactly one extra request');
 });
 
+test('a non-Latin exact match keeps the nearby namesake', async () => {
+  const fetchImpl = photonPair(
+    MOSCOW_RESPONSES.biased.features,
+    MOSCOW_RESPONSES.unbiased.features,
+  );
+
+  const result = await geocodeKeyless('Москва', {
+    bias: '38.90,71.80|39.00,71.90',
+    fetchImpl,
+  });
+
+  assert.equal(result.label, 'Москва, Тоҷикистон');
+  assert.equal(fetchImpl.urls.length, 1);
+});
+
+test('toponym folding preserves non-Latin scripts', () => {
+  const cases = [
+    ['Huế', 'hue'],
+    ['Москва', 'москва'],
+    ['Αθήνα', 'αθήνα'],
+    ['القاهرة', 'القاهرة'],
+    ['東京', '東京'],
+    ['São 東京', 'sao 東京'],
+    ['Straße', 'strasse'],
+    ['Tromsø', 'tromso'],
+    ['Łódź', 'lodz'],
+    ['The Hague', 'the hague'],
+  ];
+
+  for (const [input, expected] of cases) {
+    assert.equal(normalizeToponym(input), expected, input);
+  }
+});
+
+test('a leading "the" is part of the name a nearby match must equal', async () => {
+  // "The Hague" over upstate New York means the Dutch city, not Hague, NY.
+  const hagueNy = {
+    geometry: { type: 'Point', coordinates: [-73.5004, 43.6967] },
+    properties: { osm_key: 'place', osm_value: 'town', type: 'city', name: 'Hague', country: 'United States' },
+  };
+  const theHague = {
+    geometry: { type: 'Point', coordinates: [4.3113, 52.0799] },
+    properties: { osm_key: 'place', osm_value: 'city', type: 'city', name: 'The Hague', country: 'Nederland' },
+  };
+  const fetchImpl = photonPair([hagueNy], [theHague]);
+
+  const result = await geocodeKeyless('The Hague', { bias: '43.65,-73.55|43.75,-73.45', fetchImpl });
+
+  assert.equal(Math.round(result.lat), 52, `got ${result.label}`);
+  assert.equal(fetchImpl.urls.length, 2);
+});
+
 test('a biased match that leads with the name is taken without a second request', async () => {
   // The other half of the rule, and the reason bias exists at all: "Sixth
   // Street" over Austin must stay Austin's.
@@ -286,6 +369,245 @@ test('a "place, region" query is matched on the place, not the region', async ()
   const result = await geocodeKeyless('Hoan Kiem Lake, Hanoi', { fetchImpl });
 
   assert.equal(result.label.startsWith('Hoàn Kiếm Lake'), true, `got ${result.label}`);
+});
+
+/** Photon's real answers for "Paris, Texas" biased to Denver, then unbiased. */
+const PARIS_TX = {
+  geometry: { type: 'Point', coordinates: [-95.5555, 33.6609] },
+  properties: { osm_key: 'place', osm_value: 'town', type: 'city', name: 'Paris', state: 'Texas', country: 'United States', countrycode: 'US' },
+};
+const PARIS_TEXAS_PUB = {
+  geometry: { type: 'Point', coordinates: [19.0606, 47.4868] },
+  properties: { osm_key: 'amenity', osm_value: 'pub', type: 'house', name: 'Paris, Texas', city: 'Budapest', country: 'Magyarország', countrycode: 'HU' },
+};
+const PARIS_TEXAS_SALON = {
+  geometry: { type: 'Point', coordinates: [153.03, -27.47] },
+  properties: { osm_key: 'shop', osm_value: 'hairdresser', type: 'house', name: 'Paris Texas', city: 'Brisbane', state: 'Queensland', country: 'Australia', countrycode: 'AU' },
+};
+
+test('"Paris, Texas" is the town in Texas, not a pub of that name in Budapest', async () => {
+  // Measured from Denver against the live service: the biased answer listed the
+  // town first, but the pub's name equals the whole query and won, flying the
+  // camera to Budapest at rooftop range.
+  const fetchImpl = photonPair([PARIS_TX, PARIS_TEXAS_PUB, PARIS_TEXAS_SALON], [PARIS_TX]);
+
+  const result = await geocodeKeyless('Paris, Texas', { bias: '39.70,-104.90|39.80,-104.80', fetchImpl });
+
+  assert.equal(Math.round(result.lat), 34, `got ${result.label}`);
+  assert.equal(fetchImpl.urls.length, 1);
+});
+
+test('a region is checked against where a candidate is, not its name', () => {
+  const pubFirst = [PARIS_TEXAS_PUB, PARIS_TEXAS_SALON, PARIS_TX];
+  assert.equal(selectQualifiedFeature(pubFirst, 'Paris, Texas'), PARIS_TX);
+  assert.equal(selectQualifiedFeature(pubFirst, 'Paris, United States'), PARIS_TX);
+  assert.equal(selectQualifiedFeature(pubFirst, 'Paris, US'), PARIS_TX);
+  // No region, or a region nothing lies in, leaves the choice to the name rules.
+  assert.equal(selectQualifiedFeature(pubFirst, 'Paris'), null);
+  assert.equal(selectQualifiedFeature(pubFirst, 'Paris, Ontario'), null);
+  assert.equal(selectQualifiedFeature(undefined, 'Paris, Texas'), null);
+});
+
+test('a region nearby fits nothing, so the unbiased answer decides', async () => {
+  const fetchImpl = photonPair([PARIS_TEXAS_PUB], [PARIS_TX, PARIS_TEXAS_PUB]);
+
+  const result = await geocodeKeyless('Paris, Texas', { bias: '47.40,19.00|47.50,19.10', fetchImpl });
+
+  assert.equal(Math.round(result.lat), 34, `got ${result.label}`);
+  assert.equal(fetchImpl.urls.length, 2);
+});
+
+test('"USA" and "UK" name their countries, and a trailing comma keeps the nearby answer', async () => {
+  const pubFirst = [PARIS_TEXAS_PUB, PARIS_TX];
+  assert.equal(selectQualifiedFeature(pubFirst, 'Paris, Texas, USA'), PARIS_TX);
+  // "Paris," names no region: the camera-biased pass still answers.
+  const fetchImpl = photonPair([PARIS_TX], []);
+  const result = await geocodeKeyless('Paris,', {
+    bias: '33.60,-95.60|33.70,-95.50',
+    fetchImpl,
+  });
+  assert.equal(Math.round(result.lat), 34, `got ${result.label}`);
+  assert.equal(fetchImpl.urls.length, 1);
+});
+
+test('a region match takes the place itself, not a place whose name starts with it', () => {
+  const station = {
+    geometry: { type: 'Point', coordinates: [4.86, 45.76] },
+    properties: {
+      osm_key: 'railway',
+      name: 'Paris Gare de Lyon',
+      city: 'Paris',
+      country: 'France',
+      countrycode: 'FR',
+    },
+  };
+  const paris = {
+    geometry: { type: 'Point', coordinates: [2.35, 48.86] },
+    properties: {
+      osm_key: 'place',
+      name: 'Paris',
+      state: 'Île-de-France',
+      country: 'France',
+      countrycode: 'FR',
+    },
+  };
+  assert.equal(selectQualifiedFeature([station, paris], 'Paris, France'), paris);
+  assert.equal(selectQualifiedFeature([station], 'Paris, France'), null);
+});
+
+test('"UK" names the United Kingdom', () => {
+  const london = {
+    geometry: { type: 'Point', coordinates: [-0.13, 51.51] },
+    properties: {
+      osm_key: 'place',
+      name: 'London',
+      country: 'United Kingdom',
+      countrycode: 'GB',
+    },
+  };
+  const ontario = {
+    geometry: { type: 'Point', coordinates: [-81.25, 42.98] },
+    properties: {
+      osm_key: 'place',
+      name: 'London',
+      state: 'Ontario',
+      country: 'Canada',
+      countrycode: 'CA',
+    },
+  };
+  assert.equal(selectQualifiedFeature([ontario, london], 'London, UK'), london);
+});
+
+test('a nearby place whose own name has a comma still wins when nothing matches as place and region', async () => {
+  const store = (lon, lat, city) => ({
+    geometry: { type: 'Point', coordinates: [lon, lat] },
+    properties: {
+      osm_key: 'shop',
+      osm_value: 'houseware',
+      name: 'Bed, Bath & Beyond',
+      city,
+      countrycode: 'US',
+    },
+  });
+  const nearby = store(-104.94, 39.66, 'Denver');
+  const fetchImpl = photonPair([nearby], [store(-73.99, 40.74, 'New York')]);
+
+  const result = await geocodeKeyless('Bed, Bath & Beyond', {
+    bias: '39.60,-105.00|39.70,-104.90',
+    fetchImpl,
+  });
+
+  assert.match(result.label, /Denver/);
+  // Main answered this from the nearby pass alone. The second request is the
+  // accepted cost of checking the region unbiased first.
+  assert.equal(fetchImpl.urls.length, 2, 'the region checks ran first');
+});
+
+test('the nearby whole-name fallback takes an exact name, not one that only starts with the query', async () => {
+  const place = (name, lon, lat, props) => ({
+    geometry: { type: 'Point', coordinates: [lon, lat] },
+    properties: { osm_key: 'place', name, ...props },
+  });
+  const nearby = [
+    place('Springfield IL Auto', -89.6, 39.8, {
+      osm_key: 'shop',
+      city: 'Springfield',
+      state: 'Illinois',
+      countrycode: 'US',
+    }),
+  ];
+  const anywhere = [
+    place('Springfield', -89.65, 39.78, { state: 'Illinois', countrycode: 'US' }),
+  ];
+  const fetchImpl = photonPair(nearby, anywhere);
+
+  const result = await geocodeKeyless('Springfield, IL', {
+    bias: '39.70,-89.70|39.90,-89.50',
+    fetchImpl,
+  });
+
+  assert.doesNotMatch(result.label, /Auto/);
+  assert.match(result.label, /^Springfield/);
+});
+
+test('a region query without a camera bias still takes the place in the region', async () => {
+  // Unbiased, Photon can list the pub first; main took it because its name
+  // starts with "Paris".
+  const fetchImpl = photonPair([], [PARIS_TEXAS_PUB, PARIS_TX]);
+
+  const result = await geocodeKeyless('Paris, Texas', { fetchImpl });
+
+  assert.equal(Math.round(result.lat), 34, `got ${result.label}`);
+  assert.equal(fetchImpl.urls.length, 1);
+});
+
+test('a region is matched by whole words, and every word has to fit', () => {
+  const londonUk = {
+    geometry: { type: 'Point', coordinates: [-0.13, 51.51] },
+    properties: { osm_key: 'place', name: 'London', state: 'England', country: 'United Kingdom', countrycode: 'GB' },
+  };
+  // "on" is inside "london" and "england", but it is not a word of either.
+  assert.equal(selectQualifiedFeature([londonUk], 'London, ON'), null);
+  // "Texas" fits, "Ontario" does not, so the town does not qualify.
+  assert.equal(selectQualifiedFeature([PARIS_TX], 'Paris, Texas, Ontario'), null);
+  assert.equal(selectQualifiedFeature([PARIS_TX], 'Paris, Tex'), null);
+});
+
+test('a region can be the city or the county a candidate lies in', () => {
+  const street = {
+    geometry: { type: 'Point', coordinates: [-105.27, 40.02] },
+    properties: { osm_key: 'highway', name: 'Main Street', city: 'Boulder', countrycode: 'US' },
+  };
+  const town = {
+    geometry: { type: 'Point', coordinates: [-95.5555, 33.6609] },
+    properties: { osm_key: 'place', name: 'Paris', county: 'Lamar', countrycode: 'US' },
+  };
+  assert.equal(selectQualifiedFeature([street], 'Main Street, Boulder'), street);
+  assert.equal(selectQualifiedFeature([town], 'Paris, Lamar'), town);
+});
+
+test('when a POI and the place both fit the region, the place wins', async () => {
+  // A cafe named "Paris" in Lyon is in France too. Nearby it can rank above the
+  // city, and it would frame at rooftop range.
+  const cafe = {
+    geometry: { type: 'Point', coordinates: [4.84, 45.76] },
+    properties: { osm_key: 'amenity', osm_value: 'cafe', name: 'Paris', city: 'Lyon', country: 'France', countrycode: 'FR' },
+  };
+  const paris = {
+    geometry: { type: 'Point', coordinates: [2.35, 48.86] },
+    properties: { osm_key: 'place', osm_value: 'city', type: 'city', name: 'Paris', state: 'Île-de-France', country: 'France', countrycode: 'FR' },
+  };
+  const fetchImpl = photonPair([cafe, paris], [paris]);
+
+  const result = await geocodeKeyless('Paris, France', { bias: '45.70,4.80|45.80,4.90', fetchImpl });
+
+  assert.equal(Math.round(result.lat), 49, `got ${result.label}`);
+  assert.equal(fetchImpl.urls.length, 1);
+  // A POI alone still qualifies: "Main Street, Denver" names a street.
+  assert.equal(selectQualifiedFeature([cafe], 'Paris, France'), cafe);
+});
+
+test('if the unbiased request fails, the nearby whole-name match is still the answer', async () => {
+  const store = {
+    geometry: { type: 'Point', coordinates: [-104.94, 39.66] },
+    properties: { osm_key: 'shop', name: 'Bed, Bath & Beyond', city: 'Denver', countrycode: 'US' },
+  };
+  const urls = [];
+  const fetchImpl = (url) => {
+    urls.push(url);
+    if (!new URL(url).searchParams.has('lat')) return Promise.resolve({ ok: false, status: 503 });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ features: [store] }) });
+  };
+
+  const outcome = await geocodeKeylessWithOutcome('Bed, Bath & Beyond', {
+    bias: '39.60,-105.00|39.70,-104.90',
+    fetchImpl,
+    cache: new Map(),
+  });
+
+  assert.match(outcome.place.label, /Denver/);
+  assert.equal(outcome.answered, true);
+  assert.equal(urls.length, 2);
 });
 
 test('accents and punctuation do not change what a name compares as', () => {
@@ -452,3 +774,117 @@ function readGeocodingConsumer(file) {
     ? [file, 'annotations/resolver.js'] : [file];
   return files.map((name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8')).join('\n');
 }
+
+test('wrapped view bias stays near the antimeridian and malformed coordinates are omitted', () => {
+  for (const [bias, expected] of [['-20,170|-10,-171', 179.5], ['50,175|60,-165', -175], ['0,180|10,-180', 180], ['0,-180|10,180', 0]]) {
+    const params = new URL(photonSearchUrl('island', { bias })).searchParams;
+    assert.equal(Number(params.get('lon')), expected);
+  }
+  for (const bias of ['-91,0|0,1', '0,181|1,0', '10,0|0,1', ',|,', '0,1,2|3,4', '0,1|Infinity,2']) {
+    assert.equal(new URL(photonSearchUrl('island', { bias })).searchParams.has('lon'), false);
+  }
+});
+
+// Photon's real answers for "Soho London", trimmed: Soho in London first, a
+// hairdresser of that very name in Melbourne second.
+const at = (lon, lat, properties) => ({
+  geometry: { type: 'Point', coordinates: [lon, lat] },
+  properties,
+});
+const SOHO = at(-0.13505, 51.51407, {
+  osm_key: 'place', osm_value: 'suburb', type: 'district', name: 'Soho', city: 'London', country: 'United Kingdom', countrycode: 'GB',
+});
+const SOHO_LONDON_SHOP = at(144.92061, -37.76678, {
+  osm_key: 'shop', osm_value: 'hairdresser', type: 'house', name: 'Soho London', district: 'Moonee Ponds', city: 'Melbourne', country: 'Australia', countrycode: 'AU',
+});
+
+test('"<district> <city>" is the district in that city, not a business of that name elsewhere', async () => {
+  for (const query of ['Soho London', 'soho london uk']) {
+    const place = await geocodeKeyless(query, {
+      fetchImpl: photonPair([], [SOHO_LONDON_SHOP, SOHO]),
+      cache: new Map(),
+    });
+    assert.equal(place.name, 'Soho', query);
+    assert.equal(Math.round(place.lat), 52, query);
+  }
+  // With the view over Melbourne the nearby pass knows the shop alone.
+  const nearby = photonPair([SOHO_LONDON_SHOP], [SOHO, SOHO_LONDON_SHOP]);
+  const place = await geocodeKeyless('Soho London', {
+    bias: '-37.90,144.80|-37.70,145.00',
+    fetchImpl: nearby,
+    cache: new Map(),
+  });
+  assert.equal(place.name, 'Soho');
+  assert.equal(nearby.urls.length, 2);
+});
+
+// Photon's real answers, trimmed: a landmark first, the district of the same
+// name beside it in the same city.
+test('a landmark in the city typed is not displaced by the district of its name', async () => {
+  const suburb = (lon, lat, name, city, country) =>
+    at(lon, lat, { osm_key: 'place', osm_value: 'suburb', type: 'district', name, city, country });
+  const cases = [
+    ['Anfield Liverpool', suburb(-2.95454, 53.43247, 'Anfield', 'Liverpool', 'United Kingdom'),
+      at(-2.96097, 53.4309, { osm_key: 'leisure', osm_value: 'stadium', type: 'house', name: 'Anfield', district: 'Anfield', city: 'Liverpool', country: 'United Kingdom' })],
+    ['Changi Singapore', suburb(103.99783, 1.35016, 'Changi', 'Singapore', 'Singapore'),
+      at(103.98941, 1.35109, { osm_key: 'aeroway', osm_value: 'aerodrome', type: 'house', name: 'Singapore Changi Airport (SIN)', district: 'Changi', city: 'Singapore', country: 'Singapore' })],
+    ['Waterloo London', suburb(-0.11264, 51.50149, 'Waterloo', 'London', 'United Kingdom'),
+      at(-0.11398, 51.503, { osm_key: 'railway', osm_value: 'station', type: 'house', name: 'Waterloo', district: 'Waterloo', city: 'London', country: 'United Kingdom' })],
+  ];
+  for (const [query, district, landmark] of cases)
+    // With the view over the city, and with no view at all.
+    for (const bias of ['51.40,-0.30|51.60,0.10', null]) {
+      const both = [landmark, district];
+      const place = await geocodeKeyless(query, { bias, fetchImpl: photonPair(both, both), cache: new Map() });
+      assert.equal(place.lat, landmark.geometry.coordinates[1], `${query} ${bias}`);
+    }
+  // The same landmark in another city is not what was typed.
+  const [, waterloo, station] = cases[2];
+  const elsewhere = { ...station, properties: { ...station.properties, name: 'Waterloo London Road', city: 'Sydney', country: 'Australia' } };
+  assert.equal(
+    (await geocodeKeyless('Waterloo London', { fetchImpl: photonPair([], [elsewhere, waterloo]), cache: new Map() })).name,
+    'Waterloo',
+  );
+});
+
+test('a business keeps its name when no district elsewhere answers to it, and a landmark costs no second request', async () => {
+  const coffee = at(-97.74, 30.27, { osm_key: 'amenity', osm_value: 'cafe', type: 'house', name: 'Blue Bottle Coffee', city: 'Austin', country: 'United States' });
+  const blue = at(-109, 33.6, { osm_key: 'place', osm_value: 'hamlet', type: 'city', name: 'Blue', state: 'Arizona', country: 'United States' });
+  const bias = '30.20,-97.80|30.30,-97.70';
+  const cafe = photonPair([coffee], [blue]);
+  assert.equal((await geocodeKeyless('Blue Bottle Coffee', { bias, fetchImpl: cafe, cache: new Map() })).name, 'Blue Bottle Coffee');
+  const needle = at(-122.35, 47.62, { osm_key: 'man_made', osm_value: 'tower', type: 'other', name: 'Space Needle', city: 'Seattle' });
+  const tower = photonPair([needle], []);
+  assert.equal((await geocodeKeyless('Space Needle', { bias, fetchImpl: tower, cache: new Map() })).name, 'Space Needle');
+  assert.equal(tower.urls.length, 1);
+  // "Lincoln Park" is no Lincoln in Park County.
+  const lincoln = at(-105, 39, { osm_key: 'place', type: 'city', name: 'Lincoln', county: 'Park County', state: 'Colorado' });
+  const park = at(-87.63, 41.92, { osm_key: 'leisure', osm_value: 'park', type: 'other', name: 'Lincoln Park', city: 'Chicago' });
+  assert.equal((await geocodeKeyless('Lincoln Park', { fetchImpl: photonPair([], [lincoln, park]), cache: new Map() })).name, 'Lincoln Park');
+});
+
+test('a local name is the place nearby answers put first, not a namesake among them', async () => {
+  const named = (osm_id, osm_key, name, lng, lat) => ({
+    geometry: { type: 'Point', coordinates: [lng, lat] },
+    properties: { osm_type: 'R', osm_id, osm_key, name },
+  });
+  const lockGate = named(1, 'waterway', 'Sverige', 11.86, 59.89);
+  const lookup = async (localName) => {
+    const asked = [];
+    const place = await geocodeKeyless('Sverige', {
+      bias: '51.30,-0.50|51.70,0.30',
+      cache: new Map(),
+      fetchImpl: async (url) => {
+        const { searchParams } = new URL(url);
+        const local = searchParams.get('lang') === 'default';
+        asked.push([searchParams.get('lat'), local]);
+        const country = named(52822, 'place', local ? localName : 'Sweden', 14.52, 59.67);
+        return Response.json({ features: [country, lockGate] });
+      },
+    });
+    assert.deepEqual(asked, [['51.5', false], ['51.5', true]], 'local names of the same nearby answers');
+    return place;
+  };
+  assert.equal((await lookup('Sverige')).name, 'Sweden');
+  assert.equal((await lookup('Elsewhere')).name, 'Sverige', 'a first answer not called that stays passed over');
+});

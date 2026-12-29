@@ -1,4 +1,5 @@
 /** Portable camera poses and authored motion. Angles are degrees; heights are ellipsoidal meters. */
+import { wrapLongitude } from '../geo/vector.js';
 
 /** Resolve an inline pose or a scene-local geographic anchor without modifying authored state. */
 export function resolveCameraPose(scene, camera) {
@@ -45,7 +46,7 @@ export function sampleCameraMove(move, progress) {
   const { from, to } = move;
   return {
     lat: lerp(from.lat, to.lat),
-    lon: ((((angle(from.lon, to.lon) + 180) % 360) + 360) % 360) - 180,
+    lon: wrapLongitude(angle(from.lon, to.lon)),
     alt: lerp(from.alt, to.alt),
     heading: angle(from.heading, to.heading),
     pitch: lerp(from.pitch, to.pitch),

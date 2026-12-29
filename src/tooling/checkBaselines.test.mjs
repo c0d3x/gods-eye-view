@@ -237,10 +237,10 @@ test('only merges of upstream history are exempt', () => {
 
 test('CI checks the baselines once, against the commit before the change', () => {
   const ci = read('.github/workflows/ci.yml');
-  const verify = ci.slice(
-    ci.indexOf('\n  verify:\n'),
-    ci.indexOf('\n  allocation-budgets:\n'),
-  );
+  const start = ci.indexOf('\n  verify:\n');
+  const end = ci.indexOf('\n  coverage:\n');
+  assert.ok(start !== -1 && end > start, 'the jobs are where this test looks');
+  const verify = ci.slice(start, end);
   const step = verify.slice(
     verify.indexOf('- name: Check that the baselines only shrink'),
   );

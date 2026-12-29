@@ -101,7 +101,7 @@ test('source discovery covers build, src, server and vite.config.js, without tes
   assert.ok(files.includes('vite.config.js'));
   assert.ok(files.includes('build/vite.js'));
   assert.ok(files.includes('server/providers/common/same-site.js'));
-  assert.ok(files.includes('src/ui.js'));
+  assert.ok(files.includes('src/main.js'));
   assert.equal(
     files.some((file) => file.endsWith('.test.mjs')),
     false,

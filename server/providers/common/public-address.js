@@ -184,12 +184,11 @@ export function requestPinned(url, init, addresses) {
           // A Response can't carry a body with these statuses.
           const bodyless = status === 204 || status === 205 || status === 304;
           if (bodyless) response.resume();
-          resolve(
-            new Response(bodyless ? null : Readable.toWeb(response), {
-              status,
-              headers: responseHeaders,
-            }),
+          // Node's own ReadableStream type is not the DOM's.
+          const body = /** @type {any} */ (
+            bodyless ? null : Readable.toWeb(response)
           );
+          resolve(new Response(body, { status, headers: responseHeaders }));
         } catch (error) {
           // An unusable status line or header; drop the connection.
           response.destroy();

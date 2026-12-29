@@ -1,92 +1,205 @@
-// src/data/geoid.js — EGM96 geoid-undulation lookup.
+// Bundled EGM96 geoid-undulation lookup.
 //
 // h = H + N: the globe (Cesium ellipsoid) needs ELLIPSOIDAL height (h);
 // most real-world elevation sources (barometric altitude, MSL survey data,
 // Caltrans/TfL camera priors) give ORTHOMETRIC height (H, "height above mean
 // sea level"). N is the local geoid undulation — the gap between the WGS84
 // ellipsoid and the geoid (~mean sea level) surface, ranging roughly
-// -106..+85 m worldwide. See docs/plans/2026-07-05-entity-height-datum-fix.md.
+// -106..+85 m worldwide.
 //
-// The grid is NGA's EGM96 geoid at 15 arc-minutes: 721 rows from 90°N to 90°S,
-// each of 1440 columns eastward from 0°, in centimetres. It ships as a static
-// asset, local_data/egm96/egm96-15.bin.gz (see the README there): each row is
-// stored as little-endian Int16 differences from the value before it, and
-// the file is gzipped, which brings the 2 MB grid to 0.9 MB.
-// ensureGeoidReady() fetches and decodes it on first use, and geoidHeight()
-// interpolates it bilinearly. Grid and interpolation are those of the
-// egm96-universal package this module used to wrap, value for value.
+// The NGA EGM96 15' grid ships as `local_data/egm96/egm96_15.grid`, written
+// once by `scripts/build-egm96-grid.mjs` from `egm96-universal`'s grid: each
+// node stored as what is left after predicting it from its neighbours, then
+// gzipped (0.5 MB, since hosts send an `octet-stream` uncompressed). Not
+// named `.gz`: static servers (Vite's sirv among them) mark a `.gz` file
+// `Content-Encoding: gzip`, so fetch would gunzip it before
+// `decodeGeoidGrid` could.
+// `decodeGeoidGrid` turns it back into the exact bytes the package decodes
+// from the base64 text its script carries. Loaded as a file, the page keeps
+// only those 2 MB, not the base64 text as well (once as script source, once as
+// a string). The first `ensureGeoidReady()` loads it, as it imported the
+// package.
+//
+// `meanSeaLevel` below is egm96-universal's own lookup, step for step, so it
+// answers bit for bit as the package does: N in metres relative to the WGS84
+// ellipsoid, bilinear between the four nodes around the point, with its
+// longitude wrap and its errors (an out-of-grid read throws the DataView's
+// RangeError, as the package's does).
 
-import { loadBundledBytes } from './bundledBytes.js';
+import { loadBundledBytes } from './bundledJson.js';
 
-// Resolved when read, so importing this module never needs a module URL.
-function gridUrl() {
-  return new URL('./local_data/egm96/egm96-15.bin.gz', import.meta.url);
-}
-const ROWS = 721;
-const COLS = 1440;
-/** Grid spacing, 15 arc-minutes, in radians. */
-const INTERVAL = (15 / 60) * (Math.PI / 180);
+const GRID_URL = new URL('./local_data/egm96/egm96_15.grid', import.meta.url);
 
-/** @type {Int16Array|null} Undulation in centimetres, row-major, once loaded. */
+/** @type {DataView|null} The grid: big-endian int16 centimetres, row-major. */
 let grid = null;
-/** @type {Promise<void>|null} */
 let readyPromise = null;
 
-/**
- * @param {Uint8Array<ArrayBuffer>} bytes
- * @returns {Promise<Uint8Array<ArrayBuffer>>}
- */
-async function gunzip(bytes) {
-  const stream = new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
+const NUM_ROWS = 721;
+const NUM_COLS = 1440;
+const NUM_NODES = NUM_ROWS * NUM_COLS;
 
 /**
- * Unpacks the asset and undoes the row deltas. The file arrives gzipped,
- * unless the server sent it with `Content-Encoding: gzip` (Vite's does, for a
- * .gz file) and the browser has already unpacked it. The grid itself cannot
- * start with gzip's magic number: its first value is 1361 cm, bytes 51 05.
- * @param {Uint8Array<ArrayBuffer>} file
- * @returns {Promise<Int16Array>}
+ * The grid's bytes from the shipped file: gunzipped, then the prediction
+ * `scripts/build-egm96-grid.mjs` describes undone, into big-endian int16
+ * centimetres, row-major, exactly as `egm96-universal` decodes them. Rejects,
+ * rather than giving back wrong bytes, when the file is not that grid (say a
+ * page served in its place).
+ * @param {ArrayBufferView} file - The shipped file's bytes.
+ * @returns {Promise<DataView>}
  */
-async function decodeGrid(file) {
-  const bytes =
-    file[0] === 0x1f && file[1] === 0x8b ? await gunzip(file) : file;
-  if (bytes.byteLength !== ROWS * COLS * 2) {
+export async function decodeGeoidGrid(file) {
+  const gz = new Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+  if (gz.length < 2 || gz[0] !== 0x1f || gz[1] !== 0x8b) {
     throw new Error(
-      `geoid.js: the grid is ${bytes.byteLength} bytes, not ${ROWS * COLS * 2}`,
+      `geoid.js: the EGM96 grid file is not gzip (${gz.length} bytes)`,
     );
   }
-  const deltas = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const cells = new Int16Array(ROWS * COLS);
-  for (let row = 0; row < ROWS; row++) {
-    let value = 0;
-    for (let col = 0; col < COLS; col++) {
-      const k = row * COLS + col;
-      value += deltas.getInt16(k * 2, true);
-      cells[k] = value;
+  // Gunzipped straight into the grid's size: a longer file is refused as
+  // soon as it passes that, a shorter one once it ends.
+  const planes = new Uint8Array(NUM_NODES * 2);
+  let length = 0;
+  let tooLong = false;
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error(
+      'geoid.js: this runtime has no DecompressionStream to gunzip the EGM96 grid',
+    );
+  }
+  const gunzip = new DecompressionStream('gzip');
+  const writer = gunzip.writable.getWriter();
+  // A file that does not gunzip fails the read below; these settle with it.
+  writer.write(gz).catch(() => {});
+  writer.close().catch(() => {});
+  const reader = gunzip.readable.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.length > planes.length) {
+        tooLong = true;
+        reader.cancel().catch(() => {});
+        break;
+      }
+      planes.set(value, length);
+      length += value.length;
+    }
+  } catch (error) {
+    throw new Error(`geoid.js: the EGM96 grid file did not gunzip`, {
+      cause: error,
+    });
+  }
+  if (tooLong) {
+    throw new Error(
+      `geoid.js: the EGM96 grid is more than ${planes.length} bytes, expected ${planes.length}`,
+    );
+  }
+  if (length !== planes.length) {
+    throw new Error(
+      `geoid.js: the EGM96 grid is ${length} bytes, expected ${planes.length}`,
+    );
+  }
+  // Zigzag back, and down each column add the row above.
+  const d = new Int16Array(NUM_NODES);
+  for (let i = 0; i < NUM_NODES; i++) {
+    const z = (planes[i] << 8) | planes[NUM_NODES + i];
+    d[i] = (z >>> 1) ^ -(z & 1);
+    if (i >= NUM_COLS) d[i] += d[i - NUM_COLS];
+  }
+  // Along each row, the second difference back to values, written big-endian.
+  const out = new DataView(new ArrayBuffer(NUM_NODES * 2));
+  for (let row = 0; row < NUM_ROWS; row++) {
+    const at = row * NUM_COLS;
+    let previous = d[at];
+    let step = 0;
+    out.setInt16(at * 2, previous, false);
+    for (let col = 1; col < NUM_COLS; col++) {
+      step = ((step + d[at + col]) << 16) >> 16;
+      previous = ((previous + step) << 16) >> 16;
+      out.setInt16((at + col) * 2, previous, false);
     }
   }
-  return cells;
+  return out;
+}
+
+const degreesToRadians = (degrees) => {
+  return degrees * (Math.PI / 180);
+};
+
+const INTERVAL = degreesToRadians(15 / 60);
+
+/**
+ * egm96-universal's `meanSeaLevel`, over the loaded grid: its helpers
+ * (`degreesToRadians`, `normalizeRadians`, `getValue`, the linear and
+ * bilinear interpolations) written out in place, the same operations in the
+ * same order. In Maglev each number passed to one of them or returned, as
+ * they are not inlined, was boxed into a new heap number.
+ */
+function meanSeaLevel(latitude, longitude) {
+  // normalizeRadians(degreesToRadians(latitude)), about 0.
+  const latRadians = latitude * (Math.PI / 180);
+  const lat =
+    latRadians -
+    2 * Math.PI * Math.floor((latRadians + Math.PI - 0) / (2 * Math.PI));
+  if (lat > Math.PI || lat < -Math.PI) {
+    throw new Error('Invalid latitude');
+  }
+  // normalizeRadians(degreesToRadians(longitude)), about 0.
+  const lonRadians = longitude * (Math.PI / 180);
+  const lon =
+    lonRadians -
+    2 * Math.PI * Math.floor((lonRadians + Math.PI - 0) / (2 * Math.PI));
+
+  let topRow = Math.floor((Math.PI / 2 - lat) / INTERVAL);
+  topRow = topRow === NUM_ROWS - 1 ? topRow - 1 : topRow;
+  const bottomRow = topRow + 1;
+
+  // normalizeRadians(lon, Math.PI).
+  const lonAboutPi =
+    lon - 2 * Math.PI * Math.floor((lon + Math.PI - Math.PI) / (2 * Math.PI));
+  const leftCol = Math.floor(lonAboutPi / INTERVAL);
+  const rightCol = (leftCol + 1) % NUM_COLS;
+
+  // getValue(row, col): the node's centimetres, in metres.
+  const topLeft = grid.getInt16((topRow * NUM_COLS + leftCol) * 2, false) / 100;
+  const bottomLeft =
+    grid.getInt16((bottomRow * NUM_COLS + leftCol) * 2, false) / 100;
+  const bottomRight =
+    grid.getInt16((bottomRow * NUM_COLS + rightCol) * 2, false) / 100;
+  const topRight =
+    grid.getInt16((topRow * NUM_COLS + rightCol) * 2, false) / 100;
+
+  // normalizeRadians(leftCol * INTERVAL), about 0.
+  const lonLeftRadians = leftCol * INTERVAL;
+  const lonLeft =
+    lonLeftRadians -
+    2 * Math.PI * Math.floor((lonLeftRadians + Math.PI - 0) / (2 * Math.PI));
+  const latTop = Math.PI / 2 - topRow * INTERVAL;
+
+  const leftProp = (lon - lonLeft) / INTERVAL;
+  const topProp = (latTop - lat) / INTERVAL;
+
+  // bilinearInterpolation: along the top and bottom rows, then between them.
+  const top = topLeft + (topRight - topLeft) * leftProp;
+  const bottom = bottomLeft + (bottomRight - bottomLeft) * leftProp;
+  return top + (bottom - top) * topProp;
 }
 
 /**
- * Lazily loads the EGM96 grid: the asset is fetched on the first call, so its
- * 0.9 MB stay out of the bundle and off the startup path. Safe to call many
- * times; the request happens once and later calls resolve from the cached
- * promise. A failed load is not cached, so the next call tries again.
+ * Loads the EGM96 grid (0.5 MB file, 2 MB once decoded; kept out of the main
+ * bundle). Safe to call many times; the load only happens once and subsequent
+ * calls resolve immediately from the cached promise. Rejects, leaving
+ * `geoidHeight` unusable, when the file is not the grid (see
+ * {@link decodeGeoidGrid}).
  * @returns {Promise<void>}
  */
 export async function ensureGeoidReady() {
   if (!readyPromise) {
-    readyPromise = loadBundledBytes(gridUrl())
-      .then(decodeGrid)
-      .then((cells) => {
-        grid = cells;
+    readyPromise = loadBundledBytes(GRID_URL)
+      .then(decodeGeoidGrid)
+      .then((bytes) => {
+        grid = bytes;
       })
       .catch((error) => {
+        // Not cached: the next call tries the load again.
         readyPromise = null;
         throw error;
       });
@@ -95,86 +208,8 @@ export async function ensureGeoidReady() {
 }
 
 /**
- * Whether the grid has loaded, so geoidHeight() can be called right now. A
- * readout that polls can use a grid another module loaded without awaiting.
- * @returns {boolean}
- */
-export function isGeoidReady() {
-  return grid !== null;
-}
-
-/**
- * How long a warm-up waits for an idle moment before loading the grid anyway,
- * so a page that is never idle still gets it.
- */
-const GEOID_IDLE_TIMEOUT_MS = 5000;
-
-/**
- * Like ensureGeoidReady(), but starts the 0.9 MB download only once the page
- * is idle, or after `timeoutMs` at the latest, so it does not compete with the
- * app's own startup. For callers that can run uncorrected until the grid
- * arrives: a readout, or a layer that re-anchors when it resolves. When the
- * grid is already loading or loaded, this returns at once. Safari has no
- * requestIdleCallback, so there it waits two seconds.
- * @param {{timeoutMs?: number}} [options]
- * @returns {Promise<void>}
- */
-export function ensureGeoidReadyWhenIdle({
-  timeoutMs = GEOID_IDLE_TIMEOUT_MS,
-} = {}) {
-  if (readyPromise) return readyPromise;
-  return new Promise((resolve) => {
-    const start = () => resolve(ensureGeoidReady());
-    if (typeof globalThis.requestIdleCallback === 'function') {
-      globalThis.requestIdleCallback(start, { timeout: timeoutMs });
-    } else {
-      // Node's timer is an object, unref'd so it never holds the process
-      // open; a browser's is a number.
-      /** @type {{unref?: () => void}} */ (
-        /** @type {unknown} */ (
-          globalThis.setTimeout(start, Math.min(timeoutMs, 2000))
-        )
-      )?.unref?.();
-    }
-  });
-}
-
-/**
- * Wraps an angle in radians into [center − π, center + π).
- * @param {number} rads
- * @param {number} [center]
- */
-function normalizeRadians(rads, center = 0) {
-  return (
-    rads - 2 * Math.PI * Math.floor((rads + Math.PI - center) / (2 * Math.PI))
-  );
-}
-
-/**
- * Undulation at one grid node, in metres. Only called once the grid loaded.
- * @param {number} row
- * @param {number} col
- */
-function node(row, col) {
-  return /** @type {Int16Array} */ (grid)[row * COLS + col] / 100;
-}
-
-/**
- * @param {number} a
- * @param {number} b
- * @param {number} t
- */
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-/**
  * Geoid undulation N at a given point, in metres, relative to the WGS84
- * ellipsoid (positive = geoid above ellipsoid), interpolated bilinearly
- * between the four grid nodes around it. The coordinates are read as numbers
- * the way egm96-universal read them: a numeric string counts, and null is 0.
- * A point off the globe has no undulation, so a coordinate that is not a
- * finite number, or a latitude past a pole, gives NaN. Throws if
+ * ellipsoid (positive = geoid above ellipsoid). Throws if
  * `ensureGeoidReady()` has not resolved yet.
  * @param {number} latDeg
  * @param {number} lonDeg
@@ -187,26 +222,7 @@ export function geoidHeight(latDeg, lonDeg) {
         'await ensureGeoidReady() first.',
     );
   }
-  const latNum = Number(latDeg);
-  const lonNum = Number(lonDeg);
-  if (!Number.isFinite(latNum) || !Number.isFinite(lonNum)) return Number.NaN;
-  const lat = normalizeRadians(latNum * (Math.PI / 180));
-  const lon = normalizeRadians(lonNum * (Math.PI / 180));
-
-  let topRow = Math.floor((Math.PI / 2 - lat) / INTERVAL);
-  // At 90°S there is no row below; interpolate from the one above instead.
-  topRow = topRow === ROWS - 1 ? topRow - 1 : topRow;
-  const bottomRow = topRow + 1;
-  // Past a pole the rows run off the grid (egm96-universal threw a RangeError).
-  if (topRow < 0 || bottomRow >= ROWS) return Number.NaN;
-  const leftCol = Math.floor(normalizeRadians(lon, Math.PI) / INTERVAL);
-  const rightCol = (leftCol + 1) % COLS;
-
-  const x = (lon - normalizeRadians(leftCol * INTERVAL)) / INTERVAL;
-  const y = (Math.PI / 2 - topRow * INTERVAL - lat) / INTERVAL;
-  const top = lerp(node(topRow, leftCol), node(topRow, rightCol), x);
-  const bottom = lerp(node(bottomRow, leftCol), node(bottomRow, rightCol), x);
-  return lerp(top, bottom, y);
+  return meanSeaLevel(latDeg, lonDeg);
 }
 
 /**
@@ -231,9 +247,9 @@ export function orthometricToEllipsoidal(hMslM, latDeg, lonDeg) {
  *
  * Takes N as an argument instead of calling {@link geoidHeight} itself, so it
  * stays a pure function a display surface can call every tick against a cached
- * cell, and so it degrades safely: a non-finite N (grid still loading, or its
- * load failed) returns the UNCORRECTED height rather than NaN — a readout that
- * is ~30 m off for a beat beats a readout that blanks.
+ * cell, and so it degrades safely: a non-finite N (grid still loading, or the
+ * lazy import failed) returns the UNCORRECTED height rather than NaN — a
+ * readout that is ~30 m off for a beat beats a readout that blanks.
  *
  * This converts the DATUM of a height that is ALREADY ellipsoidal. It must
  * never be applied to a barometric/aviation altitude: those are MSL-referenced

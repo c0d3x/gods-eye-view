@@ -23,7 +23,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE = 'typecheck-baseline.json';
-const TSC = path.join(ROOT, 'node_modules', '.bin', 'tsc');
+// TypeScript 7, under its own name: upstream's tests use the JavaScript API of
+// the `typescript` package, which version 7 no longer has.
+const TSC = path.join(ROOT, 'node_modules', 'typescript-native', 'bin', 'tsc');
 const BIOME = path.join(ROOT, 'node_modules', '.bin', 'biome');
 
 /** The TypeScript projects, by the name the baseline files them under. */

@@ -18,6 +18,8 @@
 *.glb binary
 *.wav binary
 *.pbf binary
+*.u16 binary
+*.bin binary
 
 # The fork keeps its own changelog, and an upstream merge leaves upstream's
 # entries out (docs/UPSTREAM-SYNC.md). The `ours` driver keeps the fork's

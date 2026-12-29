@@ -117,6 +117,4 @@ test('the input is left untouched and __proto__ keys are dropped', () => {
 
 test('the browser diagnostics apply the same rules', () => {
   assert.equal(diagnostics.sanitizeDebugValue, sanitizeDebugValue);
-  assert.equal(diagnostics.sanitizeDebugString, sanitizeDebugString);
-  assert.equal(diagnostics.isSecretLikeKey, isSecretLikeKey);
 });

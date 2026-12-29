@@ -1,11 +1,11 @@
 import { installationFeedback } from './data/installationFeedback.js';
 
-export const LOADING_REVEAL_DELAY_MS = 160;
-export const LOADING_TERMINAL_DWELL_MS = 2200;
+const LOADING_REVEAL_DELAY_MS = 160;
+const LOADING_TERMINAL_DWELL_MS = 2200;
 export const LOADING_FAILURE_DWELL_MS = 5000;
-export const LOADING_LONG_THRESHOLD_MS = 30000;
+const LOADING_LONG_THRESHOLD_MS = 30000;
 export const TRAFFIC_SYNC_CONFIRM_MS = 1500;
-/** Layer statuses that are user guidance, not feed faults (see manager.js layerFeedState). */
+/** Layer statuses that are user guidance, not feed faults (see data/feedState.js layerFeedState). */
 export const GUIDANCE_STATUSES = Object.freeze(['zoom-in', 'empty', 'idle']);
 
 function finiteCount(value) {
@@ -60,8 +60,8 @@ export function normalizeLayerLoading(layer = {}) {
     error,
     unavailable,
     keyRequired,
-    // Key-registry id of the key a keyless layer waits for (lifecycle getAll()).
-    requiresKeyId: requiredKeyId(layer),
+    // Key-registry id of the key a keyless layer waits for.
+    requiresKeyId: layer.requiresKeyId ? String(layer.requiresKeyId) : null,
     degraded,
     cameraRetry:
       layer.id === 'alpr-cameras' && layer.enabled && !disabling
@@ -85,36 +85,21 @@ export function normalizeLayerLoading(layer = {}) {
 }
 
 /**
- * @param {{requiresKeyId?: unknown}} layer
- * @returns {string|null}
+ * A batch's ending from its layers' stats: a layer that failed fails it; a
+ * layer only waiting for its provider key (whose error is that missing key)
+ * ends it KEY REQUIRED, which asks the user to act rather than reporting a
+ * fault.
  */
-function requiredKeyId(layer) {
-  return layer.requiresKeyId ? String(layer.requiresKeyId) : null;
-}
-
-/**
- * What one participant's stats say about the load. A layer that only lacks
- * its API key needs a key, which is not a failure, even though its own row
- * reports KEY REQUIRED as an error; an error or an unavailable feed is.
- * @param {{keyRequired?: unknown, error?: unknown, unavailable?: unknown}} record
- * @returns {'needs-key'|'error'|null}
- */
-function participantOutcome(record) {
-  if (record.keyRequired) return 'needs-key';
-  if (record.error || record.unavailable) return 'error';
-  return null;
-}
-
 function terminalFromParticipantStats(summary, participantIds) {
   if (!participantIds?.length) return null;
   const participants = new Set(participantIds);
-  let outcome = null;
+  let keyRequired = false;
   for (const record of summary.records) {
-    if (participants.has(record.id)) {
-      outcome = mergeTerminalOutcome(outcome, participantOutcome(record));
-    }
+    if (!participants.has(record.id)) continue;
+    if (record.keyRequired) keyRequired = true;
+    else if (record.error || record.unavailable) return 'error';
   }
-  return outcome;
+  return keyRequired ? 'key-required' : null;
 }
 
 /** Aggregate all manager layers without changing their lifecycle authority. */
@@ -218,7 +203,7 @@ export function presentGlobalLoadingStatus(
     summary,
     nowMs,
   );
-  if (['error', 'needs-key', 'retry'].includes(loadingPresentation?.state))
+  if (['error', 'retry'].includes(loadingPresentation?.state))
     return loadingPresentation;
   return presentGlobalStatusNotice(notice, nowMs) || loadingPresentation;
 }
@@ -267,6 +252,7 @@ export function reduceTrafficSyncFeedback(
       // Neutral default: the layer always supplies its own LIVE/SIMULATED
       // label, and a fallback string must never claim a live feed on a
       // keyless build.
+      // i18n-ignore: translated in src/ui/shellFeedback.js
       label: label || 'syncing road network',
       progressText: hasProgress ? `${progressPct}%` : '...',
     };
@@ -294,19 +280,28 @@ export function reduceTrafficSyncFeedback(
   };
 }
 
-function terminalFromEvent(event) {
+/**
+ * A lifecycle event's ending. A layer that failed only for want of its
+ * provider key (its stats say `keyRequired`) ends KEY REQUIRED on every
+ * load or refresh, not just the first.
+ */
+function terminalFromEvent(event, summary) {
   const type = String(event?.type || '');
   if (type === 'visibility-failed' || type === 'refresh-failed' || event?.error)
-    return 'error';
+    return summary?.records?.some(
+      (record) => record.id === event?.layerId && record.keyRequired,
+    )
+      ? 'key-required'
+      : 'error';
   if (type === 'visibility-cancelled' || event?.cancelled) return 'cancelled';
   if (type === 'visibility' || type === 'refresh') return 'complete';
   return null;
 }
 
 function mergeTerminalOutcome(current, next) {
-  // A missing key outranks completion and cancellation, but a real failure
-  // anywhere in the same load still reads LOAD FAILED.
-  const severity = { complete: 1, cancelled: 2, 'needs-key': 3, error: 4 };
+  // Expected cancellations (zoom/pan/layer-switch aborts) are silent, so a
+  // completed peer in the same batch always wins over a cancelled sibling.
+  const severity = { cancelled: 1, complete: 2, 'key-required': 3, error: 4 };
   if (!next) return current || null;
   if (!current || severity[next] > severity[current]) return next;
   return current;
@@ -330,7 +325,7 @@ export function reduceLoadingFeedback(previous, summary, nowMs, event = null) {
         beginning ? null : state.batchOutcome,
         terminalFromParticipantStats(summary, activeIds),
       ),
-      eventParticipates ? terminalFromEvent(event) : null,
+      eventParticipates ? terminalFromEvent(event, summary) : null,
     );
     return {
       phase: 'loading',
@@ -349,7 +344,7 @@ export function reduceLoadingFeedback(previous, summary, nowMs, event = null) {
       failedEventIds: [
         ...new Set([
           ...(beginning ? [] : state.failedEventIds || []),
-          ...(eventParticipates && terminalFromEvent(event) === 'error'
+          ...(eventParticipates && terminalFromEvent(event, summary) === 'error'
             ? [eventLayerId]
             : []),
         ]),
@@ -367,31 +362,31 @@ export function reduceLoadingFeedback(previous, summary, nowMs, event = null) {
           state.batchOutcome,
           terminalFromParticipantStats(summary, state.activeIds),
         ),
-        eventParticipates ? terminalFromEvent(event) : null,
+        eventParticipates ? terminalFromEvent(event, summary) : null,
       ) || 'complete';
-    // Turning a keyless layer off neither fails nor needs a key.
-    if (state.operation === 'disabling' && terminal === 'needs-key') {
+    // Turning a keyless layer off does not need its key.
+    if (state.operation === 'disabling' && terminal === 'key-required')
       terminal = 'complete';
-    }
     const wasVisible = state.visible || now >= state.showAt;
-    if (!wasVisible && terminal === 'complete')
+    if (!wasVisible && (terminal === 'complete' || terminal === 'cancelled'))
       return createLoadingFeedbackState();
-    // KEY REQUIRED carries a button, so it stays as long as a failure does.
     const dwell =
-      terminal === 'error' || terminal === 'needs-key'
+      terminal === 'error' || terminal === 'key-required'
         ? LOADING_FAILURE_DWELL_MS
-        : LOADING_TERMINAL_DWELL_MS;
+        : terminal === 'cancelled'
+          ? 0
+          : LOADING_TERMINAL_DWELL_MS;
     return {
       ...state,
       phase: 'terminal',
-      visible: true,
+      visible: terminal !== 'cancelled',
       hideAt: now + dwell,
       batchOutcome: terminal,
       terminal,
       failedEventIds: [
         ...new Set([
           ...(state.failedEventIds || []),
-          ...(eventParticipates && terminalFromEvent(event) === 'error'
+          ...(eventParticipates && terminalFromEvent(event, summary) === 'error'
             ? [eventLayerId]
             : []),
         ]),
@@ -422,6 +417,7 @@ export function presentLoadingFeedback(state, summary, nowMs) {
     );
     return {
       state: 'retry',
+      // i18n-ignore: translated in src/ui/shellFeedback.js
       label: (
         camera.cameraRetry.error || 'Overpass temporarily unavailable'
       ).toUpperCase(),
@@ -449,24 +445,13 @@ export function presentLoadingFeedback(state, summary, nowMs) {
   }
   if (!state?.visible) return null;
   if (state.phase === 'terminal') {
-    if (state.terminal === 'needs-key') {
-      // Which key is missing; the shell names it from the key registry and
-      // offers the way into Provider Settings.
-      const needsKey = summary.records.find(
-        /** @param {{id: string, keyRequired: boolean}} record */
-        (record) =>
-          record.keyRequired && (state.activeIds || []).includes(record.id),
-      );
-      return {
-        state: 'needs-key',
-        label: 'KEY REQUIRED',
-        detail: '',
-        requiresKeyId: needsKey?.requiresKeyId || null,
-      };
-    }
+    // Expected aborts from camera zoom/pan or layer switches dismiss silently
+    // rather than flashing an alarming LOAD CANCELLED banner.
+    if (state.terminal === 'cancelled') return null;
     const labels = {
       complete: 'LOAD COMPLETE',
       cancelled: 'LOAD CANCELLED',
+      'key-required': 'KEY REQUIRED',
       error: 'LOAD FAILED',
     };
     const label =
@@ -477,12 +462,26 @@ export function presentLoadingFeedback(state, summary, nowMs) {
             state.activeIds[0] === 'military-installations'
           ? 'MAPPED SITES LOADED'
           : labels[state.terminal] || 'LOAD COMPLETE';
-    return { state: state.terminal, label, detail: '' };
+    if (state.terminal !== 'key-required')
+      return { state: state.terminal, label, detail: '' };
+    // Which key is missing; the shell names it from the key registry and
+    // offers the way into Provider Settings.
+    const waiting = summary.records.find(
+      (record) =>
+        record.keyRequired && (state.activeIds || []).includes(record.id),
+    );
+    return {
+      state: state.terminal,
+      label,
+      detail: '',
+      requiresKeyId: waiting?.requiresKeyId || null,
+    };
   }
   const active = summary.active;
   if (active.length === 1 && active[0].cameraRetry && !summary.disabling) {
     return {
       state: 'loading',
+      // i18n-ignore: translated in src/ui/shellFeedback.js
       label: active[0].cameraRetry.retrying
         ? 'RETRYING ALPR CAMERAS'
         : 'FETCHING ALPR CAMERAS',
@@ -497,6 +496,7 @@ export function presentLoadingFeedback(state, summary, nowMs) {
   ) {
     return {
       state: 'loading',
+      // i18n-ignore: translated in src/ui/shellFeedback.js
       label: active[0].installationRetry.retrying
         ? 'RETRYING MAPPED SITES'
         : 'FETCHING MAPPED SITES',

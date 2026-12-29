@@ -78,6 +78,6 @@ test('every layer family gets a chunk of its own', () => {
 test('the MCP panel build stays one script without the feature chunks', () => {
   const config = panelBuildConfig(createBrowserViteConfig());
   assert.deepEqual(config.build.rolldownOptions.output, {
-    inlineDynamicImports: true,
+    codeSplitting: false,
   });
 });

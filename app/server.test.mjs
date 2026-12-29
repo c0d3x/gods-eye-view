@@ -140,6 +140,10 @@ test('the app serves every plugin the standalone server does, without loading .e
     onSaved: () => {},
   });
   const actual = names(config.plugins ?? []);
+  // Two are for the dev server alone: one saves the visual references a
+  // development page records into the source, one narrows the file watcher.
+  expected.delete('conformance-references');
+  expected.delete('gev-unwatched-runtime-dirs');
   for (const name of expected) assert.ok(actual.has(name), name);
   assert.ok(actual.has('gev-app-runtime-config'));
   assert.equal(config.envDir, false);

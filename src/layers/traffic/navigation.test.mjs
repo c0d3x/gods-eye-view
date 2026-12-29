@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Cesium from 'cesium';
 import { createTrafficLayer } from './index.js';
+import { findCamera } from '../../render/rendererOf.js';
+import {
+  bindFakeCesiumCamera,
+  fakeCameraPort,
+} from '../../testSupport/fakeCameraPort.mjs';
+import { bindRenderer } from '../../render/rendererOf.js';
+import { createLifecycle } from './lifecycle.js';
+import { fakeDrawPort } from '../../testSupport/fakeDrawPort.mjs';
+import { sceneSurfacePorts } from '../../testSupport/fakeSceneSurface.mjs';
 
 function deferred() {
   let resolve;
@@ -11,7 +20,12 @@ function deferred() {
   return { promise, resolve };
 }
 
-function setup(t, requestRoads, getStatus = async () => ({ hasKey: false })) {
+function setup(
+  t,
+  requestRoads,
+  getStatus = async () => ({ hasKey: false }),
+  ports = {},
+) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const camera = {
     positionCartographic: Cesium.Cartographic.fromDegrees(
@@ -27,6 +41,7 @@ function setup(t, requestRoads, getStatus = async () => ({ hasKey: false })) {
       );
     },
     changed: new Cesium.Event(),
+    moveStart: new Cesium.Event(),
     moveEnd: new Cesium.Event(),
     percentageChanged: 0.5,
     computeViewRectangle() {
@@ -49,6 +64,16 @@ function setup(t, requestRoads, getStatus = async () => ({ hasKey: false })) {
       primitives: { add: (value) => value, remove: () => true },
     },
   };
+  // The layer reads the camera through its port.
+  bindFakeCesiumCamera(viewer, {
+    ...sceneSurfacePorts(viewer),
+    draw: fakeDrawPort(),
+    ...ports,
+  });
+  // The fake camera has view matrices only where a test gives it some.
+  const cameraPort = findCamera(viewer);
+  const matrices = cameraPort.matrices.bind(cameraPort);
+  cameraPort.matrices = () => (camera.viewMatrix ? matrices() : undefined);
   const layer = createTrafficLayer({
     services: {
       credits: {},
@@ -76,8 +101,22 @@ function setup(t, requestRoads, getStatus = async () => ({ hasKey: false })) {
   const tick = async (ms) => {
     t.mock.timers.tick(ms);
     for (let i = 0; i < 30; i++) await Promise.resolve();
+    t.mock.timers.tick(0);
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+    t.mock.timers.tick(0);
+    for (let i = 0; i < 30; i++) await Promise.resolve();
   };
-  return { layer, viewer, move, tick };
+  // Run due timers a turn at a time until `condition` holds. A load yields
+  // between surface slices of a wall-clock budget, so how many turns it takes
+  // depends on the machine's load: wait on its result, not a count of turns.
+  const until = async (condition, turns = 200) => {
+    for (let i = 0; i < turns && !condition(); i++) {
+      t.mock.timers.tick(0);
+      for (let j = 0; j < 30; j++) await Promise.resolve();
+    }
+    return condition();
+  };
+  return { layer, viewer, move, tick, until };
 }
 function roads(bounds) {
   return {
@@ -180,7 +219,14 @@ test('arrival below the camera change threshold loads the final city and unsubsc
     seen.push(bounds);
     return roads(bounds);
   });
+  // The camera port listens for itself; the layer's own listeners go.
+  const ported = {
+    moveEnd: viewer.camera.moveEnd.numberOfListeners,
+    changed: viewer.camera.changed.numberOfListeners,
+  };
   layer.enable(viewer);
+  assert.ok(viewer.camera.moveEnd.numberOfListeners > ported.moveEnd);
+  assert.ok(viewer.camera.changed.numberOfListeners > ported.changed);
   await tick(400);
   viewer.camera.positionCartographic = Cesium.Cartographic.fromDegrees(
     -0.1276,
@@ -191,8 +237,77 @@ test('arrival below the camera change threshold loads the final city and unsubsc
   await tick(400);
   assert.ok(seen.some((bounds) => bounds.south > 50));
   layer.disable(viewer);
-  assert.equal(viewer.camera.moveEnd.numberOfListeners, 0);
-  assert.equal(viewer.camera.changed.numberOfListeners, 0);
+  assert.equal(viewer.camera.moveEnd.numberOfListeners, ported.moveEnd);
+  assert.equal(viewer.camera.changed.numberOfListeners, ported.changed);
+});
+
+test('the layer animates on the frame port and leaves the shared camera threshold alone', async (t) => {
+  const frames = [];
+  const frame = {
+    on(phase, cb) {
+      const entry = { phase, cb };
+      frames.push(entry);
+      return () => frames.splice(frames.indexOf(entry), 1);
+    },
+    requestRender() {},
+  };
+  const { layer, viewer, tick } = setup(
+    t,
+    async (bounds) => roads(bounds),
+    undefined,
+    { frame },
+  );
+  layer.enable(viewer);
+  assert.deepEqual(
+    frames.map((f) => f.phase),
+    ['preRender'],
+  );
+  assert.equal(
+    viewer.camera.percentageChanged,
+    0.5,
+    'the shared threshold is left alone',
+  );
+  await tick(400);
+  layer.disable(viewer);
+  assert.equal(frames.length, 0);
+});
+
+test('the camera tells the layer once the view has moved 5%', (t) => {
+  const noop = () => {};
+  const calls = [];
+  const lifecycle = createLifecycle({
+    state: { _loadGeneration: 0 },
+    services: {},
+    source: {},
+    parts: {
+      animation: { animate: noop, clearDots: noop, syncRenderDemand: noop },
+      viewport: { onCameraChanged: (options) => calls.push(options) },
+      ingestion: { cancelActiveFetch: noop },
+    },
+  }).methods;
+  const camera = fakeCameraPort({ pose: { height: 1000 } });
+  const viewer = {};
+  t.after(
+    bindRenderer(viewer, {
+      camera: camera.port,
+      frame: { on: () => noop, requestRender: noop },
+    }),
+  );
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  lifecycle.enable(viewer);
+  calls.length = 0;
+  camera.stepChanged();
+  camera.setPose({ position: { x: 30, y: 0, z: 0 } });
+  camera.stepChanged();
+  assert.equal(calls.length, 0, '3% is not enough');
+  camera.setPose({ position: { x: 70, y: 0, z: 0 } });
+  camera.stepChanged();
+  assert.deepEqual(calls, [undefined], '7% is, debounced as a camera move');
+  camera.emit('moveEnd');
+  assert.deepEqual(calls[1], { immediate: true }, 'arrival is immediate');
+  lifecycle.disable(viewer);
+  assert.equal(camera.listenerCount('changed'), 0);
+  assert.equal(camera.listenerCount('moveEnd'), 0);
 });
 
 test('parked failures back off and disabling cancels the scheduled retry', async (t) => {
@@ -309,6 +424,133 @@ test('moveEnd starts the destination request without another gesture debounce', 
   assert.ok(calls > before, 'arrival loads in the next task, before 320 ms');
 });
 
+/** A loaded layer whose camera starts moving, and a way to step it on. */
+async function movingLayer(t) {
+  const centers = [];
+  const kit = setup(t, async (bounds) => {
+    centers.push((bounds.west + bounds.east) / 2);
+    return roads(bounds);
+  });
+  const { layer, viewer, tick, until } = kit;
+  const { camera } = viewer;
+  layer.enable(viewer);
+  await tick(400);
+  assert.ok(await until(() => layer.getStats().count > 0), 'roads are drawn');
+  await tick(2000);
+  let lon = -97.744;
+  // One slow step of a moving view: far enough for new roads, and longer than
+  // the debounce before the next.
+  const step = async (ms = 200) => {
+    lon += 0.03;
+    camera.positionCartographic = Cesium.Cartographic.fromDegrees(
+      lon,
+      30.267,
+      3200,
+    );
+    camera.changed.raiseEvent();
+    await tick(ms);
+  };
+  centers.length = 0;
+  return { ...kit, camera, centers, step, lon: () => lon };
+}
+
+test('a slow stretch of a drag loads nothing; coming to rest loads the final view at once', async (t) => {
+  const { camera, centers, step, tick, lon } = await movingLayer(t);
+  camera.moveStart.raiseEvent();
+  for (let i = 0; i < 10; i++) await step();
+  assert.deepEqual(centers, [], 'the view is still moving');
+  camera.moveEnd.raiseEvent();
+  await tick(0);
+  assert.ok(centers.length > 0, 'the final view loads');
+  assert.ok(centers.every((center) => Math.abs(center - lon()) < 0.01));
+});
+
+test('a view that never comes to rest still loads roads every few seconds', async (t) => {
+  const { camera, centers, step } = await movingLayer(t);
+  camera.moveStart.raiseEvent();
+  // 20 seconds behind a moving target.
+  for (let i = 0; i < 100; i++) await step();
+  const places = new Set(centers.map((center) => center.toFixed(2)));
+  assert.ok(places.size >= 3 && places.size <= 4, `${places.size} loads`);
+});
+
+test('a view that changes too often to settle still loads roads', async (t) => {
+  const { camera, centers, step } = await movingLayer(t);
+  camera.moveStart.raiseEvent();
+  // 12 seconds with no gap as long as the debounce.
+  for (let i = 0; i < 120; i++) await step(100);
+  assert.equal(new Set(centers.map((center) => center.toFixed(2))).size, 2);
+});
+
+test('a followed view that stands still does not load again', async (t) => {
+  const { camera, centers, tick, step } = await movingLayer(t);
+  camera.moveStart.raiseEvent();
+  await step();
+  await tick(5000);
+  assert.ok(centers.length > 0, 'the change loads once its wait is over');
+  centers.length = 0;
+  // It drifts by less than the changed event reports, and never rests.
+  for (let i = 0; i < 4; i++) {
+    camera.positionCartographic.longitude += 1e-6;
+    await tick(5000);
+  }
+  assert.deepEqual(centers, []);
+});
+
+test('a view moving with no roads drawn loads as soon as it slows', async (t) => {
+  const { layer, viewer, camera, centers, step } = await movingLayer(t);
+  layer.disable(viewer);
+  camera.positionCartographic = Cesium.Cartographic.fromDegrees(0, 0, 1e6);
+  layer.enable(viewer);
+  camera.moveStart.raiseEvent();
+  centers.length = 0;
+  await step();
+  assert.ok(centers.length > 0);
+});
+
+test('the change that starts a move loads though nothing after it is large enough to report', async (t) => {
+  const { camera, centers, step, tick } = await movingLayer(t);
+  // The renderer reports the change first, then the start of the move.
+  await step(0);
+  camera.moveStart.raiseEvent();
+  await tick(200);
+  assert.deepEqual(centers, [], 'the view is still moving');
+  await tick(5000);
+  assert.ok(centers.length > 0);
+});
+
+test('a fast move with no roads drawn waits for a slow stretch', async (t) => {
+  const { layer, viewer, camera, centers, step } = await movingLayer(t);
+  layer.disable(viewer);
+  camera.positionCartographic = Cesium.Cartographic.fromDegrees(0, 0, 1e6);
+  layer.enable(viewer);
+  camera.moveStart.raiseEvent();
+  centers.length = 0;
+  for (let i = 0; i < 20; i++) await step(100);
+  assert.deepEqual(centers, []);
+  await step();
+  assert.ok(centers.length > 0);
+});
+
+test('turning the layer off drops a load that waits for the view to rest', async (t) => {
+  const { layer, viewer, camera, centers, step, tick } = await movingLayer(t);
+  camera.moveStart.raiseEvent();
+  await step();
+  layer.disable(viewer);
+  camera.moveStart.raiseEvent();
+  layer.enable(viewer);
+  await tick(400);
+  centers.length = 0;
+  // Nothing of the move before is left: a timer would load this view.
+  camera.positionCartographic = Cesium.Cartographic.fromDegrees(
+    -97.5,
+    30.267,
+    3200,
+  );
+  await tick(20000);
+  assert.deepEqual(centers, []);
+});
+
 test('traffic surface observers belong to enable and leave no listener after disable or destroy', async (t) => {
   const { layer, viewer, tick } = setup(t, async (bounds) => roads(bounds));
   viewer.camera.viewMatrix = Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY);
@@ -361,17 +603,24 @@ test('coverage changes at the same center reload and disabling invalidates cover
 
 test('a settled footprint loads new tiles even when the camera centre stays put', async (t) => {
   const seen = [];
-  const { layer, viewer, tick } = setup(
+  // The footprint asks the query port where the reticle meets the ground.
+  const query = {
+    pickEllipsoid: (x, y) =>
+      viewer.camera.pickEllipsoid({ x, y }, Cesium.Ellipsoid.WGS84),
+    pickRay: () => null,
+  };
+  const { layer, viewer, tick, until } = setup(
     t,
     async (bounds, { majorOnly, coverage }) => {
       if (!majorOnly) seen.push({ ...bounds, coverage });
       return roads(bounds);
     },
+    undefined,
+    { query },
   );
   layer.setParams({ roadMode: 'osm' });
   let reach = 0.005;
   const camera = viewer.camera;
-  camera.getPickRay = () => null;
   camera.heading = 0;
   camera.pitch = -Math.PI / 2;
   camera.pickEllipsoid = (pixel, ellipsoid, result) =>
@@ -384,6 +633,7 @@ test('a settled footprint loads new tiles even when the camera centre stays put'
     );
   layer.enable(viewer);
   await tick(400);
+  assert.ok(await until(() => seen.length > 0), 'the first view loads');
   assert.equal(seen.length, 1);
   const firstKey = seen[0].coverage.key;
   camera.changed.raiseEvent();
@@ -391,6 +641,7 @@ test('a settled footprint loads new tiles even when the camera centre stays put'
   reach = 0.08;
   camera.pitch = -Math.PI / 12;
   await tick(400);
+  assert.ok(await until(() => seen.length > 1), 'the settled view loads');
   assert.equal(seen.length, 2);
   assert.notEqual(seen[1].coverage.key, firstKey);
   assert.ok(
@@ -425,4 +676,89 @@ test('partial coverage retries while coarse roads render, then stops after three
   }
   assert.equal(calls, initial * 4, 'initial load plus three bounded retries');
   assert.ok(layer.getStats().count > 0);
+});
+
+test('an unready surface waits for drawn frames through the frame port, then refines once', async (t) => {
+  const listeners = new Set();
+  // The drawn frames; the animation runs on preRender.
+  const frame = {
+    on(phase, cb) {
+      if (phase === 'preRender') return () => {};
+      assert.equal(phase, 'postRender');
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    requestRender() {},
+  };
+  const { layer, viewer, tick } = setup(
+    t,
+    async (bounds) => roads(bounds),
+    undefined,
+    { frame },
+  );
+  // The rendered-frame observer records on the frame port too, from the
+  // camera's matrices.
+  viewer.camera.viewMatrix = Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY);
+  viewer.camera.frustum = {
+    projectionMatrix: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
+  };
+  const drawn = (n) => {
+    for (const cb of [...listeners]) cb({ frame: n });
+  };
+  let samples = 0;
+  viewer.scene.globe.getHeight = () => (samples++, 0);
+  viewer.scene.globe.tilesLoaded = false;
+  layer.enable(viewer);
+  // The observer, while the layer is enabled.
+  const observer = listeners.size;
+  assert.equal(observer, 1);
+  const waiting = () => listeners.size - observer;
+  await tick(400);
+  await tick(400);
+  assert.equal(waiting(), 1, 'a drawn frame is awaited');
+  drawn(1);
+  await tick(400);
+  assert.equal(waiting(), 1, 'still loading: keep waiting');
+  // The frame that finishes loading refines.
+  viewer.scene.globe.tilesLoaded = true;
+  const before = samples;
+  drawn(2);
+  assert.equal(waiting(), 0, 'a ready frame starts the refinement');
+  await tick(400);
+  await tick(400);
+  assert.ok(samples > before, 'the refinement samples the surface again');
+  const after = samples;
+  await tick(5000);
+  assert.equal(waiting(), 0, 'and refines only once');
+  assert.equal(samples, after);
+  layer.disable(viewer);
+  await tick(5000);
+  assert.equal(listeners.size, 0, 'late work cannot resubscribe');
+});
+
+test('disabling while a refinement waits drops its frame listener', async (t) => {
+  const listeners = new Set();
+  const frame = {
+    on(phase, cb) {
+      if (phase === 'preRender') return () => {};
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    requestRender() {},
+  };
+  const { layer, viewer, tick } = setup(
+    t,
+    async (bounds) => roads(bounds),
+    undefined,
+    { frame },
+  );
+  viewer.scene.globe.tilesLoaded = false;
+  layer.enable(viewer);
+  await tick(400);
+  await tick(400);
+  assert.equal(listeners.size, 1);
+  layer.disable(viewer);
+  assert.equal(listeners.size, 0);
+  await tick(5000);
+  assert.equal(listeners.size, 0, 'late work cannot resubscribe');
 });

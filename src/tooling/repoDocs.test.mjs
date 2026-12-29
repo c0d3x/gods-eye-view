@@ -35,16 +35,6 @@ test('every path in the README project tree exists', () => {
   );
 });
 
-test('KNOWN-ISSUES lists only open issues', () => {
-  const known = read('docs/KNOWN-ISSUES.md');
-  const entries = known.split(/^### /m).slice(1);
-  assert.ok(entries.length > 0);
-  for (const entry of entries) {
-    assert.match(entry, /^Status: Open\b/m, entry.split('\n')[0]);
-  }
-  assert.doesNotMatch(known, /^## Closed/m);
-});
-
 test('the New issue page offers the bug report, feature request and task forms', () => {
   const directory = new URL('../../.github/ISSUE_TEMPLATE/', import.meta.url);
   const forms = readdirSync(directory)

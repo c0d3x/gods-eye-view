@@ -26,17 +26,16 @@ test('each surface offers the tools the table does not turn off', () => {
     'aircraft_in_area',
   ])
     assert.ok(mcp.includes(name), name);
-  for (const name of [
-    'search_places',
-    'plan_route',
-    'get_weather',
-    'get_hud_caption',
-  ])
+  for (const name of ['search_places', 'plan_route', 'get_weather'])
     assert.ok(!mcp.includes(name), name);
   const voice = names(toolsForSurface(coreTools, 'voice'));
   assert.ok(voice.includes('get_weather'));
   assert.ok(voice.includes('military_awareness'));
-  assert.ok(!voice.includes('aircraft_in_area'));
+  // The flights and vessels layers load around the view; these read the
+  // feeds anywhere else.
+  assert.ok(voice.includes('aircraft_in_area'));
+  assert.ok(voice.includes('vessels_in_area'));
+  assert.ok(!voice.includes('find_aircraft'));
 });
 
 test('overrides turn a tool on or off for one surface', () => {
@@ -110,4 +109,15 @@ test('unknown surfaces and tool names are rejected', () => {
       toolsForSurface(coreTools, 'voice', { get_weather: { voise: false } }),
     /Unknown tool surface for get_weather: voise/,
   );
+});
+
+test('no voice tool sends the assistant to a tool voice does not offer', () => {
+  const offered = new Set(names(toolsForSurface(coreTools, 'voice')));
+  const hidden = names(coreTools).filter((name) => !offered.has(name));
+  for (const tool of toolsForSurface(coreTools, 'voice'))
+    for (const name of hidden)
+      assert.ok(
+        !new RegExp(`\\b${name}\\b`).test(tool.description),
+        `${tool.name} names ${name}`,
+      );
 });

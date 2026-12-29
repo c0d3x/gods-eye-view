@@ -5,7 +5,10 @@
  * the spoken aliases the action runner accepts, `toggle` (set_layer_visibility),
  * `context` (registers in-view entity context), `track` (track_entity), and
  * `query` — the analyst_query fields with type and unit — or `noQuery`, the
- * reason it has none. No layer has a voice timeline yet.
+ * reason it has none. `relation` is what osm_query calls the layer's records
+ * when they are one side of near or far from; only a layer that loads the
+ * whole world as points has it, since "none near" needs all of them. No layer
+ * has a voice timeline yet.
  *
  * Both the server tool builder (`actionSchemas.js` → the Realtime tool JSON)
  * and the browser runner (`gevActions.js`) derive their layer enums and alias
@@ -16,6 +19,7 @@
  * Pure data: no Cesium, DOM or Node imports (the server imports this module).
  * @module voice/layerManifest
  */
+import { OSM_FACT_FIELDS } from '../data/osmFacts.js';
 
 /**
  * Field type shorthands: n = number, t = text, f = flag (boolean),
@@ -30,13 +34,60 @@ const AIRCRAFT_FIELDS = {
   callsign: ['t'],
   icao24: ['t'],
   originCountry: ['t'],
+  flag: ['t'],
   operator: ['t'],
   aircraftClass: ['t'],
   military: ['f'],
   onGround: ['f'],
+  squawk: ['t'],
+  emergency: ['f'],
+  emergencyKind: ['t'],
+  emergencySource: ['t'],
+  emergencyBroadcast: ['t'],
+  lastContactAtMs: ['ms'],
 };
 
 const layers = [
+  {
+    id: 'gnss-integrity',
+    aliases: [
+      'gnss integrity',
+      'navigation integrity',
+      'low navigation accuracy',
+      'gnss interference',
+      'gps interference',
+      'gps jamming',
+      'gnss',
+    ],
+    context: false,
+    noQuery: 'navigation-integrity cells; no countable analyst records',
+  },
+  {
+    id: 's2-ghostmaps',
+    aliases: [
+      's2 ghostmaps',
+      'ghost maps',
+      'ghostmaps',
+      's2 underground',
+      's2 intel',
+      'intel picture',
+      'common intelligence picture',
+    ],
+    context: false,
+    noQuery: 'published third-party intel placemarks; not analyst records',
+  },
+  {
+    id: 'sea-marks',
+    aliases: ['seamarks', 'nautical charts', 'buoys', 'openseamap'],
+    context: false,
+    noQuery: 'raster tile overlay; no countable records',
+  },
+  {
+    id: 'ski-pistes',
+    aliases: ['ski slopes', 'ski runs', 'snow map', 'opensnowmap'],
+    context: false,
+    noQuery: 'raster tile overlay; no countable records',
+  },
   {
     id: 'flights',
     track: true,
@@ -49,6 +100,9 @@ const layers = [
         routeDestination: ['t'],
       },
       viewportLoaded: true,
+      // On the regional fallback feed a region or area count holds only the
+      // aircraft loaded around the view.
+      viewportAreas: true,
     },
   },
   {
@@ -91,8 +145,13 @@ const layers = [
         name: ['t'],
         mmsi: ['t'],
         shipType: ['t'],
+        vesselCategory: ['t'],
+        flag: ['t'],
         destination: ['t'],
       },
+      viewportLoaded: true,
+      viewportAreas: true,
+      viewportNote: 'the ships layer loads by viewport',
     },
   },
   {
@@ -149,6 +208,8 @@ const layers = [
       timeField: 'timeMs',
       window: 'last 24 h',
     },
+    // The feed holds no weaker ones, so an answer of "none" says so.
+    relation: 'M2.5+ earthquakes',
   },
   {
     id: 'local-firms',
@@ -165,6 +226,7 @@ const layers = [
       timeField: 'acqTime',
       window: 'last 24 h',
     },
+    relation: 'active fires',
   },
   {
     id: 'fire-perimeters',
@@ -188,6 +250,7 @@ const layers = [
         behavior: ['t'],
         complexity: ['t'],
         discoveredTime: ['ms'],
+        lastGrowthTime: ['ms'],
       },
       timeField: 'discoveredTime',
     },
@@ -231,14 +294,62 @@ const layers = [
     noQuery: 'map overlay; no countable records',
   },
   {
+    id: 'air-quality',
+    aliases: ['air quality', 'aqhi', 'smog', 'air pollution'],
+    context: false,
+    query: {
+      fields: {
+        value: ['n'],
+        units: ['t'],
+        parameter: ['t'],
+        averagingMinutes: ['n', 'min'],
+        kind: ['t'],
+        note: ['t'],
+        pm25: ['n', 'µg/m³'],
+        pm10: ['n', 'µg/m³'],
+        o3: ['n', 'µg/m³'],
+        no2: ['n', 'µg/m³'],
+        so2: ['n', 'µg/m³'],
+        co: ['n', 'mg/m³'],
+        band: ['t'],
+        scale: ['t'],
+        provider: ['t'],
+        name: ['t'],
+        zone: ['t'],
+        observedMs: ['ms'],
+      },
+      viewportLoaded: true,
+      // A region or area count outside the view holds only what is loaded.
+      viewportAreas: true,
+      viewportNote: 'air-quality loads OpenAQ stations by viewport',
+      timeField: 'observedMs',
+    },
+  },
+  {
     id: 'traffic',
     aliases: ['street traffic', 'road traffic', 'congestion'],
     context: false,
-    noQuery: 'road-speed overlay; no countable records',
+    noQuery: 'road-speed overlay; segments listed in Context, not counted',
   },
   {
     id: 'transit',
-    aliases: ['buses', 'trains', 'public transit', 'trams', 'subway'],
+    aliases: [
+      'buses',
+      'trains',
+      'public transit',
+      'trams',
+      'subway',
+      'trolleybus',
+      'trolleybuses',
+      'gondola',
+      'gondolas',
+      'cable car',
+      'cable cars',
+      'funicular',
+      'funiculars',
+      'monorail',
+      'monorails',
+    ],
     context: false,
     query: {
       fields: {
@@ -300,7 +411,12 @@ const layers = [
   },
   {
     id: 'street-level',
-    aliases: ['street level', 'street-level imagery', 'mapillary'],
+    aliases: [
+      'street level',
+      'street-level imagery',
+      'mapillary',
+      'street view',
+    ],
     context: false,
     noQuery: 'street-level imagery; no countable records',
   },
@@ -325,7 +441,9 @@ const layers = [
     id: 'military-installations',
     aliases: ['military bases', 'bases', 'installations'],
     context: true,
-    query: { fields: { name: ['t'], class: ['t'], kind: ['t'] } },
+    query: {
+      fields: { name: ['t'], originalName: ['t'], class: ['t'], kind: ['t'] },
+    },
   },
   {
     id: 'local-datacenters',
@@ -352,16 +470,39 @@ const layers = [
     id: 'telegeography-submarine-cables',
     aliases: ['submarine cables', 'undersea cables', 'cables', 'telegeography'],
     context: false,
-    noQuery: 'cable records are not loaded for queries',
+    noQuery: 'cable routes; listed in Context, not counted',
   },
   {
-    // Global Context owns this layer; voice reaches it through
-    // set_context_mode, never a bare toggle.
+    // Results of the last osm_query ("hospitals in Kathmandu").
+    id: 'osm-places',
+    aliases: ['osm places', 'map search results', 'search results'],
+    context: false,
+    query: {
+      fields: {
+        ...OSM_FACT_FIELDS,
+        kind: ['t'],
+        brand: ['t'],
+        // The tag's own yes/no text.
+        emergency: ['t'],
+        openingHours: ['t'],
+        startDate: ['t'],
+        city: ['t'],
+        // From the last osm_query's near and farFrom.
+        nearKm: ['n', 'km'],
+        nearName: ['t'],
+        farFromKm: ['n', 'km'],
+        farFromAtLeastKm: ['n', 'km'],
+        farFromName: ['t'],
+      },
+    },
+  },
+  {
+    // Cockpit owns the internal Contacts mode. Voice cannot toggle this layer.
     id: 'military-awareness',
     aliases: [],
     toggle: false,
     context: false,
-    noQuery: 'use set_context_mode contacts',
+    noQuery: 'not a voice layer; Context lists nearby aircraft',
   },
 ];
 
@@ -372,6 +513,17 @@ const layers = [
 export const VOICE_OFF_LAYERS = Object.freeze({
   'bhote-koshi-2026': 'scene-driven event layer (control_scene)',
   'bhote-koshi-locator': 'scene-driven event layer (control_scene)',
+  // The Realtime prompt is at its 55,500-character budget; voice toggle and
+  // query for this layer wait until there is room.
+  'drone-airspace':
+    'informational airspace layer; no room in the prompt budget',
+  'us-tfr': 'informational airspace layer; no room in the prompt budget',
+  // Same budget: a historical wreck archive waits for room too.
+  shipwrecks: 'historical shipwreck archive; no room in the prompt budget',
+  news: 'browsed in the News panel; voice tools are a later step',
+  'wildlife-sightings':
+    'community observation layer; no room in the prompt budget',
+  rail: 'train layer; no room in the prompt budget, and "trains" still names transit',
 });
 
 const TYPE_NAMES = Object.freeze({
@@ -400,6 +552,7 @@ function normalizeEntry(entry) {
     context: entry.context === true,
     track: entry.track === true,
     noQuery: entry.noQuery || null,
+    relation: entry.relation || null,
     query: fields
       ? Object.freeze({
           fields: Object.freeze(fields),
@@ -407,6 +560,8 @@ function normalizeEntry(entry) {
           window: entry.query.window || null,
           caveat: entry.query.caveat || null,
           viewportLoaded: entry.query.viewportLoaded === true,
+          viewportAreas: entry.query.viewportAreas === true,
+          viewportNote: entry.query.viewportNote || null,
         })
       : null,
   });
@@ -475,19 +630,30 @@ const SELF_EVIDENT_IDS = new Set([
   'directions',
 ]);
 
+/** Lower case with spaces and hyphens removed: "Data centers" → "datacenters". */
+const spelled = (text) => text.toLowerCase().replace(/[\s-]+/g, '');
+
 /**
  * Compact model-facing alias hint: "alias/alias→id; …" for toggleable layers
  * whose id is not already the spoken word. At most two aliases per layer keep
- * the tool JSON small; the runner accepts the full alias list.
+ * the tool JSON small; the runner accepts the full alias list. Of those two,
+ * an alias the id already spells ("dams"→local-dams, "weather radar"→
+ * weather-radar) is left out, and a layer with neither left gets no hint.
  * @returns {string} One line for the layerId description.
  */
 export function voiceLayerAliasHint() {
   return VOICE_LAYER_MANIFEST.filter(
-    (entry) =>
-      entry.toggle && entry.aliases.length && !SELF_EVIDENT_IDS.has(entry.id),
+    (entry) => entry.toggle && !SELF_EVIDENT_IDS.has(entry.id),
   )
-    .map((entry) => `${entry.aliases.slice(0, 2).join('/')}→${entry.id}`)
-    .join('; ');
+    .map((entry) => ({
+      id: entry.id,
+      aliases: entry.aliases
+        .slice(0, 2)
+        .filter((alias) => !spelled(entry.id).includes(spelled(alias))),
+    }))
+    .filter((entry) => entry.aliases.length)
+    .map((entry) => `${entry.aliases.join('/')}→${entry.id}`)
+    .join(';');
 }
 
 /** Field names that already carry their unit (altitudeM, speedKts, …). */

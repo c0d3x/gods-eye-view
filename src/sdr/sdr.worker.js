@@ -14,6 +14,8 @@ let sampleRate = 2_048_000;
 let receiverLocation = null;
 let demodulator = null;
 let blockCount = 0;
+let removeDc = false;
+let tune = 0;
 const aircraft = new Map();
 // Positions refused by the decoder's speed check since the last clear.
 const decoderStats = { positionsRejected: 0 };
@@ -85,9 +87,29 @@ function publicAircraft() {
   return records;
 }
 
+/**
+ * Every samples message the controller numbered is acknowledged once, after
+ * any decoder output, whatever this worker did with it (FM, ADS-B, nothing,
+ * or an error, which still reaches onerror). The controller bounds unacked
+ * work, so an acknowledgement must never depend on producing output.
+ */
 self.onmessage = (event) => {
   const message = event.data || {};
+  if (message.type !== 'samples' || !Number.isSafeInteger(message.id)) {
+    handleMessage(message);
+    return;
+  }
+  try {
+    handleMessage(message);
+  } finally {
+    self.postMessage({ type: 'ack', id: message.id });
+  }
+};
+
+function handleMessage(message) {
   if (message.type === 'configure') {
+    removeDc = message.removeDc === true;
+    if (Number.isSafeInteger(message.tune)) tune = message.tune;
     configure(message.mode, message.sampleRate, message.location);
     return;
   }
@@ -97,6 +119,7 @@ self.onmessage = (event) => {
   }
   if (message.type === 'reset') {
     blockCount = 0;
+    tune = message.tune;
     adsbStream.reset();
     if (message.clearAircraft) {
       aircraft.clear();
@@ -110,7 +133,11 @@ self.onmessage = (event) => {
 
   blockCount += 1;
   if (mode === 'fm') {
-    const bins = blockCount % 3 === 0 ? analyzeSpectrum(message.buffer) : null;
+    // Only seek reads spectra: skip the FFT and its transfer otherwise.
+    const bins =
+      message.spectrum === true && blockCount % 3 === 0
+        ? analyzeSpectrum(message.buffer, { removeDc })
+        : null;
     const { i, q, iqLevelDbfs } = normalizedIq(message.buffer);
     const decoded = demodulator.demodulate(i, q, 0);
     // The demodulator owns pooled output arrays. Transfer a copy so detaching
@@ -121,6 +148,7 @@ self.onmessage = (event) => {
         type: 'fm',
         samples,
         bins,
+        tune,
         snr:
           Number.isFinite(decoded.snr) && decoded.snr > 0
             ? 10 * Math.log10(decoded.snr)
@@ -141,7 +169,9 @@ self.onmessage = (event) => {
 
   const now = Date.now();
   let decodedCount = 0;
-  for (const bytes of adsbStream.extract(message.buffer, sampleRate)) {
+  for (const bytes of adsbStream.extract(message.buffer, sampleRate, {
+    removeDc,
+  })) {
     const decoded = decodeAdsbMessage(bytes, { receivedAt: now });
     if (!decoded) continue;
     updateAircraftTrack(aircraft, decoded, receiverLocation, decoderStats);
@@ -151,6 +181,7 @@ self.onmessage = (event) => {
   if (decodedCount || removed || blockCount % 30 === 0) {
     self.postMessage({
       type: 'adsb',
+      tune,
       aircraft: publicAircraft(),
       decodedCount,
       positionsRejected: decoderStats.positionsRejected,
@@ -163,6 +194,8 @@ self.onmessage = (event) => {
           : null,
     });
   }
-};
+}
 
 configure(mode, sampleRate, receiverLocation);
+// Module loaded and configured: the controller may start sending blocks.
+self.postMessage({ type: 'ready' });

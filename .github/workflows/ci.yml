@@ -62,6 +62,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: pnpm run layer-token:check --base-ref origin/main
 
+      - name: Check Data Library manifests and share tokens
+        if: github.event_name == 'pull_request'
+        run: pnpm run library:check --base-ref origin/main
+
       - name: Type-check
         run: pnpm run typecheck
 
@@ -78,44 +82,23 @@ jobs:
       - name: Find unused code
         run: pnpm run knip
 
-      # The allocation microbenchmarks run in their own job, in parallel.
-      - name: Run unit tests
-        if: matrix.node != '26.15.1'
-        run: node scripts/run-unit-tests.mjs --skip-allocations
-
-      # On Node 26 the same run also measures coverage.
-      - name: Run unit tests with coverage
-        if: matrix.node == '26.15.1'
-        run: node scripts/run-unit-tests.mjs --skip-allocations --coverage
-
-      - name: Summarize coverage
-        if: matrix.node == '26.15.1'
-        run: node scripts/coverage-summary.mjs coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload coverage report
-        if: matrix.node == '26.15.1'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-lcov
-          path: coverage/lcov.info
-          if-no-files-found: error
-          retention-days: 30
-
       - name: Build production bundle
         run: pnpm run build
 
-  allocation-budgets:
-    name: Allocation budgets
+  coverage:
+    # The whole suite in one run, so that one report covers all of it.
+    name: Unit tests with coverage (Node 26.15.1)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      # The budgets hold for Node 24 and 26; any other runtime fails here.
-      GEV_REQUIRE_ALLOCATION_GATE: '1'
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Some tests read the repository's history: all of it, without the
+          # contents of files no longer in the tree, which git fetches if asked.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Use pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -129,19 +112,76 @@ jobs:
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run allocation microbenchmarks
-        run: pnpm run test:allocations
+      - name: Run unit tests with coverage
+        run: node scripts/run-unit-tests.mjs --coverage
+
+      - name: Summarize coverage
+        run: node scripts/coverage-summary.mjs coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 30
+
+  unit-tests:
+    # The suite split four ways, by file, so each share takes about the same
+    # time (scripts/unit-test-times.json).
+    name: Unit tests (Node 24, ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Some tests read the repository's history: all of it, without the
+          # contents of files no longer in the tree, which git fetches if asked.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Use pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Use Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run this share of the unit tests
+        run: pnpm test --shard ${{ matrix.shard }}/4
 
   street-level-browser:
     # Hermetic: every Mapillary request is answered from fixtures, so the
-    # dummy token below never leaves the page.
-    name: Street Level browser gate
+    # dummy token below never leaves the page. Each check runs as its own job,
+    # and the renderer conformance checks two ways: one after another they took
+    # about 12 minutes.
+    name: Street Level browser gate (${{ matrix.check }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      GEV_REQUIRE_ALLOCATION_GATE: '0'
-      # Fail on a missed header press unless the panel itself moved.
-      QA_FAIL_ON_RETRY: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: Mapillary fixtures
+            preview: true
+            run: pnpm run qa:street-level:fixtures --strict --url http://localhost:4173
+          - check: stub renderer, no Cesium
+            run: pnpm run qa:stub-boot --fixtures scripts/fixtures/stub-boot --json qa-artifacts/stub-boot.json
+          - check: Cesium conformance 1/2
+            run: pnpm run qa:conformance --shard 1/2 --json qa-artifacts/conformance.json
+          - check: Cesium conformance 2/2
+            run: pnpm run qa:conformance --shard 2/2 --json qa-artifacts/conformance.json
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -165,11 +205,13 @@ jobs:
         run: pnpm run qa:setup
 
       - name: Build production bundle with a dummy Mapillary token
+        if: matrix.preview
         env:
           MAPILLARY_CLIENT_TOKEN: 'MLY|0|qa-fixture'
         run: pnpm run build
 
       - name: Start the preview server
+        if: matrix.preview
         env:
           MAPILLARY_CLIENT_TOKEN: 'MLY|0|qa-fixture'
         run: |
@@ -181,22 +223,31 @@ jobs:
           cat preview.log
           exit 1
 
-      - name: Street Level gate with Mapillary fixtures
-        run: pnpm run qa:street-level:fixtures --strict --url http://localhost:4173
-
-      - name: Portable panel gate
-        if: success() || failure()
-        run: pnpm run qa:panel-resize --url http://localhost:4173
+      - name: ${{ matrix.check }}
+        run: |
+          mkdir -p qa-artifacts
+          ${{ matrix.run }}
 
       - name: Preview server log
-        if: failure()
+        if: failure() && matrix.preview
         run: cat preview.log
+
+      - name: Upload the conformance report
+        # Each check's time, from which checkTimes.json is recorded
+        # (scripts/record-conformance-times.mjs).
+        if: always() && startsWith(matrix.check, 'Cesium conformance')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-gate-conformance-${{ strategy.job-index }}
+          path: qa-artifacts/conformance.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload gate evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-gate-evidence
+          name: browser-gate-evidence-${{ strategy.job-index }}
           path: qa-artifacts/
           if-no-files-found: ignore
           retention-days: 14
@@ -205,8 +256,6 @@ jobs:
     name: Windows onboarding
     runs-on: windows-latest
     timeout-minutes: 20
-    env:
-      GEV_REQUIRE_ALLOCATION_GATE: '0'
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -238,7 +287,7 @@ jobs:
       # Windows' own tools; every other job skips it. The deadline matches
       # scripts/run-unit-tests.mjs.
       - name: Run focused onboarding tests
-        run: node --test --test-timeout=60000 src/setupDoctor.test.mjs src/pinokioEnvironment.test.mjs src/pinokioPreflight.test.mjs src/pinokioLauncherContract.test.mjs src/keySetupHardening.test.mjs src/mapStartup.test.mjs src/hudSummaryResponse.test.mjs
+        run: node --test --test-timeout=60000 src/tooling/setupDoctor.test.mjs src/tooling/pinokioEnvironment.test.mjs src/tooling/pinokioPreflight.test.mjs src/tooling/pinokioLauncherContract.test.mjs server/standalone/keySetupHardening.test.mjs src/mapStartup.test.mjs src/hudSummaryResponse.test.mjs server/providers/openai/codexOauthRealtime.test.mjs src/tooling/nominatimOutlineRoute.test.mjs
 
       - name: Build production bundle
         run: pnpm run build

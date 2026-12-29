@@ -15,8 +15,9 @@ export const PANEL_WORKER_PRELUDE_PATH = 'cesium/worker-prelude.js';
 /**
  * Sites the app's browser code loads from directly: map imagery, 3D tiles,
  * terrain, fonts, and Street Level's Mapillary Graph API and image CDN (its
- * coverage tiles come through the app's server). Everything from the app's
- * own server comes through the MCP server.
+ * coverage tiles come through the app's server), Google Street View,
+ * KartaView and Panoramax, and Recent Imagery's NASA and Sentinel-2 sources.
+ * Everything from the app's own server comes through the MCP server.
  */
 const PROVIDER_ORIGINS = Object.freeze([
   'https://tile.googleapis.com',
@@ -34,11 +35,36 @@ const PROVIDER_ORIGINS = Object.freeze([
   'https://tile.openstreetmap.org',
   'https://tiles.openfreemap.org',
   'https://gibs.earthdata.nasa.gov',
+  // Recent Imagery: NASA GIBS tiles, the granule catalog and the day
+  // pictures, then the Sentinel-2 catalog and its image files.
+  'https://gibs-a.earthdata.nasa.gov',
+  'https://gibs-b.earthdata.nasa.gov',
+  'https://gibs-c.earthdata.nasa.gov',
+  'https://cmr.earthdata.nasa.gov',
+  'https://wvs.earthdata.nasa.gov',
+  'https://earth-search.aws.element84.com',
+  'https://sentinel-cogs.s3.us-west-2.amazonaws.com',
   'https://fonts.googleapis.com',
   'https://fonts.gstatic.com',
   'https://graph.mapillary.com',
+  // Google Street View's tiles, controls and contributed photos (the Maps
+  // JavaScript API itself comes from maps.googleapis.com above).
+  'https://streetviewpixels-pa.googleapis.com',
+  'https://maps.gstatic.com',
+  'https://*.ggpht.com',
   // Mapillary photos come from regional hosts, e.g. scontent-man2-1.xx.fbcdn.net.
   'https://*.xx.fbcdn.net',
+  // KartaView's API and its image proxy (the only way to its photo storage).
+  'https://api.kartaview.org',
+  'https://cdn.kartaview.org',
+  // Panoramax's meta-catalogue, and the federated instances holding most of
+  // its pictures (a picture on another instance shows only in the app).
+  'https://api.panoramax.xyz',
+  'https://panoramax.openstreetmap.fr',
+  'https://panoramax.ign.fr',
+  // IGN's pictures redirect to its OVH object storage.
+  'https://panoramax-storage-public-fast.s3.gra.perf.cloud.ovh.net',
+  'https://panoramax.mapcomplete.org',
 ]);
 
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';

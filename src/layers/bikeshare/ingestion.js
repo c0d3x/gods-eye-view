@@ -1,47 +1,39 @@
 import { CITY_BY_ID } from './registry.js';
+import {
+  parseStationInformation,
+  parseStationStatus,
+} from '../../sources/gbfsStations.js';
+import { greatCircleKm } from '../../geoDistance.js';
 
-export function createIngestion({
-  state: layerState,
-  services,
-  parts,
-  source,
-}) {
-  /**
-   * Convert an upstream GBFS URL into a local proxy URL.
-   * The dev server proxies /api/gbfs/* to avoid CORS issues with third-party feeds.
-   * @param {string} upstreamUrl - Full HTTPS GBFS endpoint URL.
-   * @returns {string} Relative proxy URL.
-   */
-
-  function toProxyUrl(upstreamUrl) {
-    return `/api/gbfs/${encodeURIComponent(upstreamUrl)}`;
+/**
+ * Drop stations outside a city's load radius. Some operators list depots on
+ * other continents as in-service stations in a city's feed (Bogotá's and
+ * Santiago's PBSC feeds carry warehouses in São Paulo and Madrid), which
+ * would otherwise draw as live docks thousands of kilometres away.
+ */
+function stationsWithinCity(city, stationMap) {
+  const kept = new Map();
+  for (const [stationId, station] of stationMap) {
+    const distance = greatCircleKm(
+      { lat: city.centerLat, lon: city.centerLon },
+      { lat: station.lat, lon: station.lon },
+    );
+    if (distance <= city.loadRadiusKm) kept.set(stationId, station);
   }
+  return kept;
+}
 
-  /** Increment the loading reference count and mark loading state active. */
+export function createIngestion({ state: layerState, parts, source }) {
+  /** Increment the loading reference count. */
 
   function beginLoading() {
     layerState._loadingOps++;
-    layerState._loading = true;
   }
 
-  /** Decrement the loading reference count; clear loading flag when zero. */
+  /** Decrement the loading reference count, not below zero. */
 
   function endLoading() {
     layerState._loadingOps = Math.max(0, layerState._loadingOps - 1);
-    layerState._loading = layerState._loadingOps > 0;
-  }
-
-  /**
-   * Fetch and parse JSON from a GBFS endpoint via the local proxy.
-   * @param {string} upstreamUrl - Full HTTPS GBFS endpoint URL.
-   * @param {Object} [options]
-   * @param {AbortSignal} [options.signal] - Optional abort signal for cancellation.
-   * @returns {Promise<Object>} Parsed JSON payload.
-   * @throws {Error} On non-OK HTTP status or malformed JSON.
-   */
-
-  async function fetchGbfsJson(upstreamUrl, options) {
-    return source.getStations(upstreamUrl, options);
   }
 
   /**
@@ -76,12 +68,11 @@ export function createIngestion({
    * Station info is static metadata (location, name, capacity) and is
    * fetched once per city per session.
    * @param {string} cityId - City identifier.
-   * @param {number} generation - Proximity generation to detect stale requests.
    * @returns {Promise<Map<string, Object>>} Map of stationId to station info.
    * @throws {Error} On unknown city, fetch failure, or empty station list.
    */
 
-  async function loadCityStationInfo(cityId, generation) {
+  async function loadCityStationInfo(cityId) {
     if (layerState._stationInfoCache.has(cityId))
       return layerState._stationInfoCache.get(cityId);
     const inFlight = layerState._inFlightInfo.get(cityId);
@@ -94,10 +85,13 @@ export function createIngestion({
     const promise = (async () => {
       beginLoading();
       try {
-        const payload = await fetchGbfsJson(city.stationInformationUrl, {
+        const payload = await source.getStations(city.stationInformationUrl, {
           signal: controller.signal,
         });
-        const stationMap = parts.model.parseStationInformation(payload);
+        const stationMap = stationsWithinCity(
+          city,
+          parseStationInformation(payload),
+        );
         if (stationMap.size === 0) {
           throw new Error(`No station information for ${city.city}`);
         }
@@ -113,7 +107,7 @@ export function createIngestion({
         layerState._inFlightInfo.delete(cityId);
     });
 
-    layerState._inFlightInfo.set(cityId, { promise, controller, generation });
+    layerState._inFlightInfo.set(cityId, { promise, controller });
     return promise;
   }
 
@@ -122,12 +116,11 @@ export function createIngestion({
    * Unlike station info, status is NOT served from cache — it is always re-fetched
    * to keep availability data current. Concurrent requests are deduplicated.
    * @param {string} cityId - City identifier.
-   * @param {number} generation - Proximity generation to detect stale requests.
    * @returns {Promise<Map<string, Object>>} Map of stationId to status objects.
    * @throws {Error} On unknown city or fetch failure.
    */
 
-  async function loadCityStationStatus(cityId, generation) {
+  async function loadCityStationStatus(cityId) {
     const inFlight = layerState._inFlightStatus.get(cityId);
     if (inFlight) return inFlight.promise;
 
@@ -138,10 +131,10 @@ export function createIngestion({
     const promise = (async () => {
       beginLoading();
       try {
-        const payload = await fetchGbfsJson(city.stationStatusUrl, {
+        const payload = await source.getStations(city.stationStatusUrl, {
           signal: controller.signal,
         });
-        const statusMap = parts.model.parseStationStatus(payload);
+        const statusMap = parseStationStatus(payload);
         layerState._statusCache.set(cityId, {
           statusMap,
           timestamp: Date.now(),
@@ -156,7 +149,7 @@ export function createIngestion({
         layerState._inFlightStatus.delete(cityId);
     });
 
-    layerState._inFlightStatus.set(cityId, { promise, controller, generation });
+    layerState._inFlightStatus.set(cityId, { promise, controller });
     return promise;
   }
   const methods = {
@@ -171,38 +164,38 @@ export function createIngestion({
 
       const generation = layerState._proximityGeneration;
       const cityIds = Array.from(layerState._activeCityIds);
+      const isCurrent = (cityId) =>
+        layerState._enabled &&
+        layerState._activeCityIds.has(cityId) &&
+        generation === layerState._proximityGeneration;
+      let refreshed = false;
       await Promise.all(
         cityIds.map(async (cityId) => {
           try {
-            const statusMap = await loadCityStationStatus(cityId, generation);
-            if (
-              !layerState._enabled ||
-              !layerState._activeCityIds.has(cityId) ||
-              generation !== layerState._proximityGeneration
-            )
-              return;
+            const statusMap = await loadCityStationStatus(cityId);
+            if (!isCurrent(cityId)) return;
             parts.rendering.applyStatusToPoints(cityId, statusMap);
+            layerState._failedCityIds.delete(cityId);
+            refreshed = true;
           } catch (error) {
-            if (error?.name === 'AbortError') return;
+            if (error?.name === 'AbortError' || !isCurrent(cityId)) return;
             console.warn(
               `[Data:Bikeshare] ${cityId} status update error:`,
               error,
             );
-            layerState._error = 'GBFS status update failed';
+            layerState._failedCityIds.add(cityId);
           }
         }),
       );
 
       layerState._count = layerState._stationRenderMap.size;
-      if (layerState._count > 0) layerState._lastUpdate = Date.now();
+      // Freshness advances only on a poll that actually refreshed a city.
+      if (refreshed && layerState._count > 0)
+        layerState._lastUpdate = Date.now();
     },
   };
 
   return {
-    toProxyUrl,
-    beginLoading,
-    endLoading,
-    fetchGbfsJson,
     abortInFlight,
     abortAllInFlight,
     loadCityStationInfo,

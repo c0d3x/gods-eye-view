@@ -1,12 +1,13 @@
 import { parseCoordinateQuery } from './coordinateParser.js';
+import { wrapLongitude } from '../geo/vector.js';
 
 /** Half-width of the box a bare coordinate is framed with, in degrees. */
 const COORDINATE_HALF_SPAN_DEG = 0.015;
 
 /** Keep a generated box inside the poles and inside the dateline. */
-function boundedBox(lat, lon, halfSpan) {
+export function boundedBox(lat, lon, halfSpan) {
   const wrap = (value) => {
-    const wrapped = ((((value + 180) % 360) + 360) % 360) - 180;
+    const wrapped = wrapLongitude(value);
     return wrapped === -180 ? 180 : wrapped;
   };
   return {
@@ -22,7 +23,7 @@ function boundedBox(lat, lon, halfSpan) {
 }
 
 /**
- * Answer a decimal-degree query without asking anyone.
+ * Answer a decimal-degree or geo-URI query without asking anyone.
  *
  * It sits ahead of the network geocoders, so a coordinate costs no request and
  * works with no key. Anything that is not exactly a coordinate is passed on

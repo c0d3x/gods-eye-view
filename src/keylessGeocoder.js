@@ -1,8 +1,22 @@
+import { foldPlaceText } from './data/placeNames.js';
+import { isBusinessKey, namesPlaceWithin } from './search/districtName.js';
+import { osmIdentity } from './search/osmIdentity.js';
+
 /** Photon/OpenStreetMap place-search adapter. */
 const PHOTON_ENDPOINT = 'https://photon.komoot.io/api/';
 
 /** Photon is a courtesy service; fail fast rather than hold the search open. */
 const PHOTON_TIMEOUT_MS = 6000;
+
+/** The local-names request only checks a place already chosen, so it is cut short. */
+const LOCAL_NAMES_TIMEOUT_MS = 2000;
+
+/**
+ * When requests made with a place already in hand must be over, counted from
+ * the start of the lookup: `createPlaceSearch` gives up at 12 s, and the place
+ * would be lost.
+ */
+const FOUND_PLACE_DEADLINE_MS = 11_000;
 
 /** Bounded memo — a search box re-issues the same query on every keystroke. */
 const PHOTON_CACHE_MAX = 64;
@@ -60,6 +74,8 @@ const OSM_TAG_TO_GOOGLE = Object.freeze({
   'landuse=forest': 'natural_feature',
   'aeroway=aerodrome': 'airport',
   'shop=mall': 'shopping_mall',
+  'place=city': 'locality',
+  'place=town': 'locality',
   'place=region': 'natural_feature',
   'place=suburb': 'sublocality',
   'place=neighbourhood': 'sublocality',
@@ -95,7 +111,12 @@ export function photonResultTypes(properties) {
     const mapped = OSM_TAG_TO_GOOGLE[tag];
     return mapped ? [mapped] : [];
   }
-  if (AREA_OSM_KEYS.has(key)) return ['natural_feature'];
+  // `waterway` also marks the hit, so area callers do not size a circle from
+  // a river's extent, which spans whole regions.
+  if (AREA_OSM_KEYS.has(key))
+    return key === 'waterway'
+      ? ['natural_feature', 'waterway']
+      : ['natural_feature'];
   if (key === 'highway') return ['route'];
 
   const coarse = PHOTON_TYPE_TO_GOOGLE[String(properties?.type || '')];
@@ -151,10 +172,13 @@ export function photonResultLabel(properties) {
  *
  * `properties.country` is deliberately NOT re-exported. Photon answers in the
  * feature's own language ("Việt Nam", "日本", "Россия"), which no consumer in
- * this app can match; the composed label is the only honest use for it.
+ * this app can match; the composed label is the only honest use for it. A
+ * country's code is the same in every language, so a country carries it as
+ * `countryCode`.
  * @param {object} feature - One entry of Photon's `features` array.
  * @returns {?{lat:number, lng:number, name:string, label:string,
- *   types:string[], viewport:?object}}
+ *   types:string[], countryCode?:string, viewport:?object,
+ *   osm:?{type:string, id:number}}}
  */
 export function normalizePhotonFeature(feature) {
   if (
@@ -168,13 +192,18 @@ export function normalizePhotonFeature(feature) {
 
   const properties = feature.properties || {};
   const name = String(properties.name || '');
+  const types = photonResultTypes(properties);
   return {
     lat,
     lng,
     name,
     label: photonResultLabel(properties) || name,
-    types: photonResultTypes(properties),
+    types,
+    ...(types.includes('country') && properties.countrycode
+      ? { countryCode: String(properties.countrycode).toUpperCase() }
+      : {}),
     viewport: photonExtentToBounds(properties.extent),
+    osm: osmIdentity(properties.osm_type, properties.osm_id),
   };
 }
 
@@ -193,44 +222,63 @@ export function normalizePhotonFeature(feature) {
  * Hoan Kiem Lake, while "Sixth Street" still resolves to Austin's over Austin
  * and to England's over London. Soft bias is the semantics Google gives, so
  * soft bias is what the adapter must produce.
+ *
+ * `lang` overrides the request's own language; "default" asks for local names.
  * @param {string} query - Free-text place name.
- * @param {{bias?: ?string, limit?: number}} [options]
+ * @param {{bias?: ?string, limit?: number, lang?: ?string}} [options]
  * @returns {string}
  */
 export function photonSearchUrl(
   query,
-  { bias = null, limit = PHOTON_RESULT_LIMIT, endpoint = PHOTON_ENDPOINT } = {},
+  {
+    bias = null,
+    limit = PHOTON_RESULT_LIMIT,
+    endpoint = PHOTON_ENDPOINT,
+    lang = null,
+  } = {},
 ) {
   const url = new URL(endpoint);
   url.searchParams.set('q', String(query ?? ''));
   url.searchParams.set('limit', String(limit));
+  if (lang) url.searchParams.set('lang', lang);
 
   const corners = String(bias ?? '').split('|');
-  if (corners.length === 2) {
-    const [swLat, swLng] = corners[0].split(',').map(Number);
-    const [neLat, neLng] = corners[1].split(',').map(Number);
-    if ([swLat, swLng, neLat, neLng].every(Number.isFinite)) {
+  const tokens = corners.flatMap((corner) => corner.split(','));
+  if (
+    corners.length === 2 &&
+    corners.every((corner) => corner.split(',').length === 2) &&
+    tokens.every((token) => token.trim() !== '')
+  ) {
+    const [swLat, swLng, neLat, neLng] = tokens.map(Number);
+    if (
+      [swLat, swLng, neLat, neLng].every(Number.isFinite) &&
+      Math.abs(swLat) <= 90 &&
+      Math.abs(neLat) <= 90 &&
+      swLat <= neLat &&
+      Math.abs(swLng) <= 180 &&
+      Math.abs(neLng) <= 180
+    ) {
+      const midpoint = (swLng + neLng + (swLng > neLng ? 360 : 0)) / 2;
       url.searchParams.set('lat', String((swLat + neLat) / 2));
-      url.searchParams.set('lon', String((swLng + neLng) / 2));
+      url.searchParams.set(
+        'lon',
+        String(midpoint > 180 ? midpoint - 360 : midpoint),
+      );
     }
   }
   return url.toString();
 }
 
 /**
- * Place name reduced to comparable form: unaccented, lowercased, punctuation
- * collapsed to single spaces. "Huế" and "Hue" have to compare equal, because a
- * user typing either means the same city.
+ * Place name reduced to comparable form: lowercased, Latin accents removed,
+ * other scripts preserved, and punctuation collapsed to single spaces. "Huế"
+ * and "Hue" have to compare equal, because a user typing either means the same
+ * city.
  * @param {string} text
  * @returns {string}
  */
 export function normalizeToponym(text) {
-  return String(text ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+  return foldPlaceText(text);
 }
 
 /**
@@ -266,6 +314,129 @@ export function selectPhotonFeature(
   return null;
 }
 
+/** Short country names people type that Photon's fields don't carry. */
+const COUNTRY_ALIASES = Object.freeze({ US: 'usa', GB: 'uk' });
+
+/**
+ * OSM keys of settlements and administrative areas. Among candidates that fit
+ * a "place, region" query, these are what the region names a place in: a cafe
+ * called "Paris" in Lyon is in France too, but "Paris, France" means the city.
+ */
+const SETTLEMENT_OSM_KEYS = Object.freeze(new Set(['place', 'boundary']));
+
+/** The region part of a "place, region" query, normalized ('' if none). */
+function queryRegion(query) {
+  const [, ...rest] = String(query ?? '').split(',');
+  return normalizeToponym(rest.join(' '));
+}
+
+/**
+ * For a "place, region" query, pick the candidate named for the place that
+ * actually lies in the region. "Paris, Texas" is also the name of a pub in
+ * Budapest: matched as one name it beat the town, so the region has to be
+ * checked against where each candidate is, not against its name. When several
+ * candidates fit, a settlement or administrative area wins over a POI.
+ * @param {object[]} features - Photon features, in the order returned.
+ * @param {string} query - The query as typed.
+ * @returns {?object} null when the query names no region or nothing fits.
+ */
+export function selectQualifiedFeature(features, query) {
+  const [headText] = String(query ?? '').split(',');
+  const region = queryRegion(query);
+  const head = normalizeToponym(headText);
+  if (!head || !region) return null;
+  const words = region.split(' ');
+  const qualified = (Array.isArray(features) ? features : []).filter(
+    (feature) => {
+      const properties = feature?.properties ?? {};
+      const name = normalizeToponym(properties.name);
+      // Exactly the place: "Paris Gare de Lyon" is in France too, but it
+      // is not what "Paris, France" asks for.
+      if (name !== head) return false;
+      const where = ` ${normalizeToponym(
+        [
+          properties.city,
+          properties.county,
+          properties.state,
+          properties.country,
+          properties.countrycode,
+          COUNTRY_ALIASES[String(properties.countrycode ?? '').toUpperCase()],
+        ].join(' '),
+      )} `;
+      return words.every((word) => where.includes(` ${word} `));
+    },
+  );
+  return (
+    qualified.find((feature) =>
+      SETTLEMENT_OSM_KEYS.has(feature?.properties?.osm_key),
+    ) ??
+    qualified[0] ??
+    null
+  );
+}
+
+/**
+ * Whether `localFeatures` call the place `feature` stands for `target`. Where
+ * several languages are spoken one name holds them all, in full
+ * ("Schweiz / Suisse / Svizzera / Svizra", "Bolzano - Bozen"), or its Latin
+ * part next to other scripts ("Tanger طنجة").
+ */
+function isCalledLocally(feature, localFeatures, target) {
+  const { osm_type: type, osm_id: id } = feature.properties;
+  const place = osmIdentity(type, id);
+  if (!place) return false;
+  return localFeatures.some(({ properties }) => {
+    const osm = osmIdentity(properties?.osm_type, properties?.osm_id);
+    const name = String(properties?.name ?? '');
+    return (
+      osm?.type === place.type &&
+      osm.id === place.id &&
+      [
+        name,
+        ...name.split(/\/| - /),
+        // The ʻ of "Lānaʻi" is a Common letter, not another script.
+        ...name.split(
+          /(?![\p{Script=Latin}\p{Script=Common}])\p{L}[\p{M}\p{Lm}]*/u,
+        ),
+      ].some((part) => normalizeToponym(part) === target)
+    );
+  });
+}
+
+/**
+ * The settlement or district a "<district> <city>" query without a comma
+ * names, or null. Its county is not read as where it is: "Lincoln Park" is
+ * no Lincoln in Park County.
+ *
+ * Null too when `chosen`, the feature picked without this rule, stands: it is
+ * no business and lies in the city, state or country typed. "Anfield
+ * Liverpool" is the stadium, not the district around it.
+ * @param {object[]} features - Photon features, in the order returned.
+ * @param {string} query - The query as typed.
+ * @param {?object} [chosen] - The feature picked without this rule.
+ */
+export function selectDistrictFeature(features, query, chosen = null) {
+  const where = ({ city, state, country, countrycode }) =>
+    [
+      city,
+      state,
+      country,
+      countrycode,
+      COUNTRY_ALIASES[String(countrycode ?? '').toUpperCase()],
+    ].join(' ');
+  const district = (Array.isArray(features) ? features : []).find(
+    ({ properties } = {}) =>
+      SETTLEMENT_OSM_KEYS.has(properties?.osm_key) &&
+      namesPlaceWithin(query, properties.name, where(properties)),
+  );
+  if (!district) return null;
+  const stands =
+    chosen?.properties &&
+    !isBusinessKey(chosen.properties.osm_key) &&
+    namesPlaceWithin(query, district.properties.name, where(chosen.properties));
+  return stands ? null : district;
+}
+
 /** Evict the oldest memo entries until the cache is within its cap. */
 function trimPhotonCache(cache) {
   while (cache.size > PHOTON_CACHE_MAX) {
@@ -289,10 +460,13 @@ function trimPhotonCache(cache) {
  *
  * Caller cancellation throws; provider failure, timeout and empty results yield a null
  * `place`, which the caller reads exactly as it reads a Google miss.
+ * `provisional` marks a place chosen without the local names it needed, which
+ * `createPlaceSearch` does not cache. `startedAt` is when the whole search
+ * began, if other geocoders were asked first.
  * @param {string} query - Free-text place name.
- * @param {{bias?: ?string, fetchImpl?: Function}} [options]
+ * @param {{bias?: ?string, fetchImpl?: Function, startedAt?: number}} [options]
  * @returns {Promise<{place: ?{lat:number, lng:number, name:string, label:string,
- *   types:string[], viewport:?object}, answered:boolean}>}
+ *   types:string[], viewport:?object}, answered:boolean, provisional?:boolean}>}
  */
 export async function geocodeKeylessWithOutcome(
   query,
@@ -302,6 +476,7 @@ export async function geocodeKeylessWithOutcome(
     signal,
     cache = photonCache,
     endpoint = PHOTON_ENDPOINT,
+    startedAt = Date.now(),
   } = {},
 ) {
   signal?.throwIfAborted();
@@ -315,11 +490,14 @@ export async function geocodeKeylessWithOutcome(
     return { place: cached.place, answered: true };
   cache.delete(memoKey);
 
+  const timeLeft = () => FOUND_PLACE_DEADLINE_MS - (Date.now() - startedAt);
+
   /** One request: the feature array Photon returned, or null if it did not answer. */
-  const ask = async (url) => {
+  const ask = async (url, timeoutMs = PHOTON_TIMEOUT_MS) => {
     try {
       signal?.throwIfAborted();
-      const deadline = AbortSignal.timeout(PHOTON_TIMEOUT_MS);
+      if (timeoutMs <= 0) return null;
+      const deadline = AbortSignal.timeout(timeoutMs);
       const requestSignal = signal
         ? AbortSignal.any([signal, deadline])
         : deadline;
@@ -337,6 +515,25 @@ export async function geocodeKeylessWithOutcome(
     }
   };
 
+  /**
+   * `chosen`, picked from `features` by the names shown, or the first of them
+   * if that is what the place is called where it is. Photon finds a place by
+   * its names in every language but shows one: asked in English for "Köln", it
+   * puts Cologne first, and by the names shown Kolno in Poland would win.
+   */
+  const preferLocalName = async (features, chosen, target, near) => {
+    const [first] = features;
+    if (chosen === first || !SETTLEMENT_OSM_KEYS.has(first.properties?.osm_key))
+      return chosen;
+    const local = await ask(
+      photonSearchUrl(trimmed, { bias: near, endpoint, lang: 'default' }),
+      Math.min(LOCAL_NAMES_TIMEOUT_MS, timeLeft()),
+    );
+    if (local === null) localNamesMissing = true;
+    else if (isCalledLocally(first, local, target)) return first;
+    return chosen;
+  };
+
   // Bias decides WHICH match wins, never WHAT counts as a match. Photon scores
   // proximity against the name, so from Austin "Huế" came back as Hutto, Texas
   // and "Hạ Long" as Long Branch — near misses beating the exact name by
@@ -344,18 +541,50 @@ export async function geocodeKeylessWithOutcome(
   // to the wrong continent. So a biased answer is only accepted when it leads
   // with the name asked for; otherwise the same query runs unbiased, which is
   // what a user searching for somewhere off-screen meant in the first place.
+  // A query naming a region is answered nearby only by a match inside it.
+  // A nearby place whose own name has a comma ("Bed, Bath & Beyond") and
+  // equals the whole query is kept as the last choice, after the region
+  // checks of both passes.
   let feature = null;
+  let nearbyNameMatch = null;
   let everyAskAnswered = true;
+  let localNamesMissing = false;
   if (bias) {
     const biased = await ask(photonSearchUrl(trimmed, { bias, endpoint }));
     if (biased === null) everyAskAnswered = false;
-    else feature = selectPhotonFeature(biased, normalizeToponym(trimmed));
+    else if (queryRegion(trimmed)) {
+      feature = selectQualifiedFeature(biased, trimmed);
+      // Exactly the whole query: "Springfield IL Auto" only starts with it.
+      const whole = normalizeToponym(trimmed);
+      nearbyNameMatch =
+        biased.find(
+          (candidate) =>
+            normalizeToponym(candidate?.properties?.name) === whole,
+        ) ?? null;
+    } else {
+      const target = normalizeToponym(trimmed);
+      feature = selectPhotonFeature(biased, target);
+      if (feature)
+        feature =
+          selectDistrictFeature(biased, trimmed, feature) ??
+          (await preferLocalName(biased, feature, target, bias));
+      // A business may be named for a district elsewhere ("Soho London", a
+      // hairdresser in Melbourne): it answers only when no such district
+      // turns up without the bias.
+      if (target.includes(' ') && isBusinessKey(feature?.properties?.osm_key)) {
+        nearbyNameMatch = feature;
+        feature = null;
+      }
+    }
   }
 
   signal?.throwIfAborted();
   if (!feature) {
     const anywhere = await ask(
       photonSearchUrl(trimmed, { bias: null, endpoint }),
+      nearbyNameMatch
+        ? Math.min(PHOTON_TIMEOUT_MS, timeLeft())
+        : PHOTON_TIMEOUT_MS,
     );
     if (anywhere === null) everyAskAnswered = false;
     else {
@@ -363,10 +592,19 @@ export async function geocodeKeylessWithOutcome(
       // convention every geocoder's free-text field follows. The head segment is
       // the thing being searched for; the tail only says where to look.
       const head = normalizeToponym(trimmed.split(',')[0]);
+      const placed =
+        selectQualifiedFeature(anywhere, trimmed) || nearbyNameMatch;
+      const [first] = anywhere;
       feature =
+        placed ||
         selectPhotonFeature(anywhere, head, { allowContains: true }) ||
-        anywhere[0];
+        first;
+      const district = selectDistrictFeature(anywhere, trimmed, feature);
+      if (district) feature = district;
+      else if (!placed)
+        feature = await preferLocalName(anywhere, feature, head, null);
     }
+    if (!feature) feature = nearbyNameMatch;
   }
 
   signal?.throwIfAborted();
@@ -377,15 +615,20 @@ export async function geocodeKeylessWithOutcome(
 
   // Answered misses are cached too: a typo re-issued on every keystroke should
   // cost one request, not one per stroke. Unanswered ones are not, so the next
-  // attempt retries instead of replaying a network blip.
-  if (answered) {
+  // attempt retries instead of replaying a network blip. Nor is a place chosen
+  // without the local names it needed.
+  if (answered && !localNamesMissing) {
     cache.set(memoKey, {
       place,
       expires: Date.now() + (place ? 300_000 : 30_000),
     });
     trimPhotonCache(cache);
   }
-  return { place, answered };
+  return {
+    place,
+    answered,
+    ...(localNamesMissing ? { provisional: true } : {}),
+  };
 }
 
 /**

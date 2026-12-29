@@ -1,18 +1,22 @@
+import { t } from '../i18n/index.js';
 import { sanitizeDebugValue } from './debugRedaction.js';
 
 // The redaction rules live in debugRedaction.js, which the server applies too.
-export {
-  isSecretLikeKey,
-  sanitizeDebugString,
-  sanitizeDebugValue,
-} from './debugRedaction.js';
+export { sanitizeDebugValue } from './debugRedaction.js';
 
-export const ERROR_LOG_LIMIT = 30;
+/** The voice error when the server has no OpenAI key: where to add it. */
+export const missingVoiceKeyText = () =>
+  t('Needs {envVars} — add it in Provider Settings', {
+    envVars: 'OPENAI_API_KEY',
+  });
 
-export const ERROR_STORAGE_KEY = 'gev-realtime-errors';
+const ERROR_LOG_LIMIT = 30;
+
+const ERROR_STORAGE_KEY = 'gev-realtime-errors';
 
 export const DEBUG_LOG_URL = '/api/realtime/debug-log';
 
+/** An id for one page's voice records: its start time and random hex. */
 export function createDebugSessionId() {
   // getRandomValues, not randomUUID: the app also runs over plain HTTP on a
   // LAN, where randomUUID is unavailable.
@@ -72,7 +76,7 @@ export const postDebugLog = debugLog.post;
 /** Whether voice debug records are posted to the server's log. */
 export const isDebugLogEnabled = debugLog.isEnabled;
 
-export function createErrorRecord(source, error, extra = {}) {
+function createErrorRecord(source, error, extra = {}) {
   const rtcError = error?.error || error;
   return {
     timestamp: new Date().toISOString(),
@@ -84,6 +88,7 @@ export function createErrorRecord(source, error, extra = {}) {
       String(error?.message || '').trim() ||
       'No browser error message supplied',
     errorDetail: rtcError?.errorDetail || null,
+    code: typeof rtcError?.code === 'string' ? rtcError.code : null,
     sctpCauseCode: rtcError?.sctpCauseCode ?? null,
     receivedAlert: rtcError?.receivedAlert ?? null,
     sentAlert: rtcError?.sentAlert ?? null,
@@ -91,7 +96,9 @@ export function createErrorRecord(source, error, extra = {}) {
   };
 }
 
-export function formatErrorForDisplay(record) {
+function formatErrorForDisplay(record) {
+  // A missing key is a setup step, not a connection fault: say where to add it.
+  if (record.code === 'API_KEY_MISSING') return missingVoiceKeyText();
   const primary = [record.source, record.message].filter(Boolean).join(': ');
   const state = [
     record.errorDetail && `detail=${record.errorDetail}`,
@@ -106,7 +113,7 @@ export function formatErrorForDisplay(record) {
   return state ? `${primary}\n${state}` : primary;
 }
 
-export function removeEmptyValues(value) {
+function removeEmptyValues(value) {
   return Object.fromEntries(
     Object.entries(value || {}).filter(
       ([, item]) => item !== null && item !== undefined && item !== '',
@@ -114,14 +121,7 @@ export function removeEmptyValues(value) {
   );
 }
 
-export function compactText(value, maxLength) {
-  const text = String(value || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1)}…`;
-}
-
-export function loadStoredErrors() {
+function loadStoredErrors() {
   try {
     const value = JSON.parse(localStorage.getItem(ERROR_STORAGE_KEY) || '[]');
     return Array.isArray(value) ? value.slice(0, ERROR_LOG_LIMIT) : [];
@@ -130,7 +130,7 @@ export function loadStoredErrors() {
   }
 }
 
-export function storeErrors(errors) {
+function storeErrors(errors) {
   try {
     localStorage.setItem(
       ERROR_STORAGE_KEY,
@@ -180,7 +180,11 @@ export class RealtimeDiagnostics {
     storeErrors(this.errors);
     console.error('[GEV Realtime]', record);
     this.debugLog('error', record);
-    this.setStatus('error', formatErrorForDisplay(record));
+    this.setStatus(
+      'error',
+      formatErrorForDisplay(record),
+      record.code === 'API_KEY_MISSING' ? { missingKey: true } : undefined,
+    );
     return record;
   }
 

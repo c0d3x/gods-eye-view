@@ -12,10 +12,14 @@ allowBuilds:
   # Would download Chrome on every install, though only the QA harnesses use
   # it. `pnpm run qa:setup` downloads it for them.
   puppeteer: false
-# Upstream's tests import @cesium/engine, which npm hoists from cesium's own
-# dependencies. Hoisting it here keeps those tests unchanged.
+  # Copies its Vue 3 files into place, which are the ones it ships with.
+  vue-demi: false
+# Upstream's tests import @cesium/engine and read @cesium/widgets, which npm
+# hoists from cesium's own dependencies. Hoisting them here keeps those tests
+# unchanged.
 publicHoistPattern:
   - '@cesium/engine'
+  - '@cesium/widgets'
 overrides:
   # cesium 1.138.0 accepts any @cesium/widgets 14.x, and 14.4 onward needs a
   # newer @cesium/engine than the one cesium itself uses, which would put two
@@ -27,3 +31,6 @@ overrides:
   # (GHSA-hp3w-g68c-fv3c). The app build uses the Electron already in
   # node_modules, and @electron/get works without it.
   '@electron/get>global-agent': '-'
+  # @vue/test-utils formats HTML snapshots with js-beautify, whose glob 13 has
+  # an advisory fixed in 14.0.6 (GHSA-qxr8-q827-836c).
+  'js-beautify>glob': ^14.0.6

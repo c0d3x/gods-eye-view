@@ -6,8 +6,8 @@ import {
   validateKeySetupUpdates,
   upsertDotenvValues,
 } from '../../src/keySetupCore.mjs';
-import { defaultSourceRoot } from '../providers/common/source-root.js';
 import { readRequestBody } from '../providers/common/request.js';
+import { defaultSourceRoot } from '../providers/common/source-root.js';
 import path from 'node:path';
 import { readEnvironmentSource as readPinokioEnvironmentSource } from '../../scripts/pinokio-environment.mjs';
 import fs from 'node:fs';
@@ -107,7 +107,7 @@ function keySetupEndpoint({
   // The launcher marker is read from the BOOT environment captured before
   // Vite's loadEnv merges dotenv files into process.env — otherwise a stray
   // `GEV_LAUNCHER=pinokio` line in someone's .env would silently redirect a
-  // plain `pnpm run dev` to write the Pinokio store it never loaded.
+  // plain `npm run dev` to write the Pinokio store it never loaded.
   const pinokioManaged = () => LAUNCHER_AT_BOOT === 'pinokio';
   const storeName = () =>
     store ? store.name : pinokioManaged() ? 'pinokio-environment' : 'env-file';
@@ -152,6 +152,8 @@ function keySetupEndpoint({
   };
   // The gate itself is pure and unit-tested (admitKeySetupRequest in
   // src/keySetupCore.mjs) — this just feeds it the request.
+  // `code`/`params` pick the panel's sentence (src/keySetup.js); `error` is for logs.
+  const refusal = ({ error, code, params }) => ({ error, code, params });
   const admit = (req) =>
     admitKeySetupRequest({
       method: req.method,
@@ -257,12 +259,9 @@ function keySetupEndpoint({
   };
   const plugin = {
     name: 'gev-key-setup',
-    // serve AND not preview: `vite preview` resolves with command 'serve' too,
-    // so a bare apply:'serve' would still configure under preview. Without a
-    // store the endpoints install only via configureServer, so they are absent
-    // from preview — and pinning apply here makes that a guarantee rather than
-    // an accident of which hook a future edit uses. The Mac app's store is the
-    // one case that serves them from a preview server.
+    // Vite preview also uses command 'serve', so exclude preview here. The endpoints
+    // install only through configureServer, except with the Mac app's store,
+    // which serves them from a preview server.
     apply: (_config, { command, isPreview }) =>
       command === 'serve' && (!isPreview || Boolean(store)),
     // Only the Mac app's plugin has a preview hook at all.
@@ -275,93 +274,111 @@ function keySetupEndpoint({
     configureServer(server) {
       server.middlewares.use('/api/setup/status', (req, res) => {
         if (req.method !== 'GET')
-          return respond(res, 405, { error: 'Method not allowed' });
+          return respond(res, 405, {
+            error: 'Method not allowed',
+            code: 'method',
+          });
         const admission = admit(req);
         if (!admission.ok)
-          return respond(res, admission.status, { error: admission.error });
+          return respond(res, admission.status, refusal(admission));
         respond(res, 200, providerStatus());
       });
-      server.middlewares.use('/api/setup/keys', (req, res) => {
+      server.middlewares.use('/api/setup/keys', async (req, res) => {
         if (req.method !== 'POST')
-          return respond(res, 405, { error: 'Method not allowed' });
+          return respond(res, 405, {
+            error: 'Method not allowed',
+            code: 'method',
+          });
         const admission = admit(req);
         if (!admission.ok)
-          return respond(res, admission.status, { error: admission.error });
-        // readRequestBody keeps draining past the cap, so the 413 reaches the
-        // client. Destroying the request reset the connection before any reply.
-        /** @param {NodeJS.ErrnoException | undefined} error */
-        const refuseOversized = (error) => {
-          if (error?.code !== 'BODY_TOO_LARGE') return; // the client went away
-          res.setHeader('Connection', 'close');
-          respond(res, 413, { error: 'Request too large' });
-        };
-        readRequestBody(req, 8192).then((body) => {
-          let parsed;
-          try {
-            parsed = JSON.parse(body || '{}');
-          } catch {
-            return respond(res, 400, { error: 'Invalid JSON' });
-          }
-          const verdict = validateKeySetupUpdates(parsed);
-          if (!verdict.ok) return respond(res, 400, { error: verdict.error });
-          // Neither a replace NOR a removal may touch an externally-supplied
-          // credential (shell env, Keychain, another workflow). This backs the
-          // UI's read-only "configured externally" state with a real contract —
-          // and it must guard replace too, not just remove: a clickjacked or
-          // scripted same-origin POST could otherwise overwrite the live value.
-          const inStore = storeValues();
-          for (const name of Object.keys(verdict.updates)) {
-            if (isExternallyManaged(name, inStore)) {
-              return respond(res, 409, {
-                error: `${name} is configured outside Provider Settings and can only be changed where it was set`,
-              });
-            }
-          }
-          try {
-            persistStore(upsertDotenvValues(readStore(), verdict.updates));
-          } catch (error) {
-            // The hardening failure carries its own honest, path-free message —
-            // "saved world-readable" must never be reported as a generic write
-            // error. Everything else returns a fixed message (a raw filesystem
-            // error can carry an absolute path; that stays in the server log).
-            if (
-              error?.code === 'GEV_HARDEN_FAILED' ||
-              error?.code === 'GEV_STORE_UNREADABLE'
-            ) {
-              return respond(res, 500, {
-                error: `The key was not saved: ${error.message}`,
-              });
-            }
-            return respond(res, 500, {
-              error: `Could not write the ${storeName()} store`,
+          return respond(res, admission.status, refusal(admission));
+        let body;
+        try {
+          body = await readRequestBody(req, 8192);
+        } catch (error) {
+          if (error?.code === 'BODY_TOO_LARGE')
+            return respond(res, 413, {
+              error: 'Request too large',
+              code: 'too-large',
             });
-          }
-          // Live for the server-side proxies immediately; the restart below is
-          // what re-injects the client-exposed defines (Google, Cesium ion).
-          // Removal sets '' rather than deleting: an empty value stays falsy
-          // through loadEnv after restart, matching the Pinokio launcher's own
-          // blank-field semantics.
-          for (const [name, value] of Object.entries(verdict.updates)) {
-            process.env[name] = value === null ? '' : value;
-          }
-          respond(res, 200, {
-            ok: true,
-            saved: Object.keys(verdict.updates),
-            status: providerStatus(),
-            restarting: true,
+          return;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(body || '{}');
+        } catch {
+          return respond(res, 400, {
+            error: 'Invalid JSON',
+            code: 'invalid-json',
           });
-          // One deliberate restart, after the response has flushed. Vite's own
-          // .env watcher may fire too; a second queued restart is harmless.
-          setTimeout(() => {
-            if (onSaved) return onSaved();
-            server.restart().catch((error) => {
-              console.warn(
-                '[KeySetup] Dev-server restart failed:',
-                error?.message || error,
-              );
+        }
+        const verdict = validateKeySetupUpdates(parsed);
+        if (!verdict.ok) return respond(res, 400, refusal(verdict));
+        // Neither a replace NOR a removal may touch an externally-supplied
+        // credential (shell env, Keychain, another workflow). This backs the
+        // UI's read-only "configured externally" state with a real contract —
+        // and it must guard replace too, not just remove: a clickjacked or
+        // scripted same-origin POST could otherwise overwrite the live value.
+        const inStore = storeValues();
+        for (const name of Object.keys(verdict.updates)) {
+          if (isExternallyManaged(name, inStore)) {
+            return respond(res, 409, {
+              error: `${name} is configured outside Provider Settings and can only be changed where it was set`,
+              code: 'external',
+              params: { name },
             });
-          }, 250);
-        }, refuseOversized);
+          }
+        }
+        try {
+          persistStore(upsertDotenvValues(readStore(), verdict.updates));
+        } catch (error) {
+          // The hardening failure carries its own honest, path-free message —
+          // "saved world-readable" must never be reported as a generic write
+          // error. Everything else returns a fixed message (a raw filesystem
+          // error can carry an absolute path; that stays in the server log).
+          if (
+            error?.code === 'GEV_HARDEN_FAILED' ||
+            error?.code === 'GEV_STORE_UNREADABLE'
+          ) {
+            return respond(res, 500, {
+              error: `The key was not saved: ${error.message}`,
+              code:
+                error.code === 'GEV_HARDEN_FAILED'
+                  ? 'harden-failed'
+                  : 'store-unreadable',
+            });
+          }
+          return respond(res, 500, {
+            error: `Could not write the ${storeName()} store`,
+            code: 'write-failed',
+            params: { store: storeName() },
+          });
+        }
+        // Live for the server-side proxies immediately; the restart below is
+        // what re-injects the client-exposed defines (Google, Cesium ion).
+        // Removal sets '' rather than deleting: an empty value stays falsy
+        // through loadEnv after restart, matching the Pinokio launcher's own
+        // blank-field semantics.
+        for (const [name, value] of Object.entries(verdict.updates)) {
+          process.env[name] = value === null ? '' : value;
+        }
+        respond(res, 200, {
+          ok: true,
+          saved: Object.keys(verdict.updates),
+          status: providerStatus(),
+          restarting: true,
+        });
+        // One deliberate restart, after the response has flushed. Vite's own
+        // .env watcher may fire too; a second queued restart is harmless.
+        setTimeout(() => {
+          if (onSaved) return onSaved();
+          server.restart().catch((error) => {
+            console.warn(
+              '[KeySetup] Dev-server restart failed:',
+              error?.message || error,
+            );
+          });
+        }, 250);
       });
     },
   };

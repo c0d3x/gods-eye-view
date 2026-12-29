@@ -1,17 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Cesium from 'cesium';
+import { createWeatherShell, detailWindow } from './shellRendering.js';
 import {
-  createShellSurface,
-  createWeatherShell,
-  detailWindow,
-  orderWeatherShells,
+  followShellLift,
   shellLift,
-  WEATHER_SHELL_CACHE_BYTES,
   WEATHER_SHELL_HEIGHTS,
-} from './shellRendering.js';
-import { NO_IMAGERY_HOST } from './imageryHost.js';
+} from './shellPlacement.js';
+import { NO_IMAGERY_HOST } from '../../maps/imageryHost.js';
 import {
+  bindShellFields,
   createShellCesium,
   createShellScene,
   renderShells,
@@ -66,16 +64,18 @@ const windowOf = (primitive) => {
   return { x, y, z, w };
 };
 
-function harness({ product = 'radar', camera, ...options } = {}) {
+function harness({ product = 'radar', camera, browser, ...options } = {}) {
   const cesium = options.cesium ?? createShellCesium();
   const scene = createShellScene();
   const fetches = [];
   const decoded = [];
   let host = { collection: null, kind: 'tileset' };
+  const viewer = { scene, camera };
+  bindShellFields(viewer, cesium, { browser });
   const shell = createWeatherShell({
-    viewer: { scene, camera },
-    cesium,
+    viewer,
     product,
+    maxTextureSize: cesium.ContextLimits.maximumTextureSize,
     getHost: () => host,
     fetchImpl: async (url, init) => {
       fetches.push({ url, signal: init.signal });
@@ -121,181 +121,10 @@ async function show(h, time, options) {
 }
 
 test('shell heights stack every product with lightning highest', () => {
-  assert.deepEqual(WEATHER_SHELL_HEIGHTS, {
-    wind: 5_000,
-    clouds: 5_500,
-    'clouds-regional': 5_800,
-    radar: 6_200,
-    lightning: 6_600,
-  });
-  assert.equal(WEATHER_SHELL_CACHE_BYTES, 128 * 1024 * 1024);
-});
-
-test('surface builds a flat raised rectangle drawn in primitive order without depth writes', () => {
-  const cesium = createShellCesium();
-  const scene = createShellScene();
-  const rectangle = Cesium.Rectangle.fromDegrees(-130, 20, -60, 55);
-  const surface = createShellSurface({
-    viewer: { scene },
-    cesium,
-    rectangle,
-    height: 6_200,
-  });
-  const template = cesium.templates.get('WeatherFrame');
-  assert.ok(!(template instanceof cesium.Material), 'plain template');
-  assert.deepEqual(template.fabric.uniforms, {
-    image: Cesium.Material.DefaultImageId,
-    detail: Cesium.Material.DefaultImageId,
-    alpha: 1,
-    window: { type: 'vec4', x: 0, y: 0, z: -1, w: -1 },
-  });
-  const { source } = template.fabric;
-  assert.match(
-    source,
-    /material\.alpha = c\.a \* alpha \* step\(1\.5, float\(imageDimensions\.x\)\);/,
-    'nothing draws before the full-extent image',
-  );
-  assert.match(
-    source,
-    /float useDetail = inside \* step\(1\.5, float\(detailDimensions\.x\)\);/,
-    'the detail image is sampled only once it has arrived',
-  );
-  assert.match(
-    source,
-    /all\(greaterThanEqual\(st, window\.xy\)\) && all\(lessThanEqual\(st, window\.zw\)\)/,
-  );
-  assert.match(
-    source,
-    /mix\(coarse, texture\(detail, clamp\(dst, 0\.0, 1\.0\)\), useDetail\)/,
-  );
-  assert.match(source, /material\.diffuse = czm_gammaCorrect\(c\.rgb\);/);
-  const [primitive] = scene.primitives.items;
-  const appearance = primitive.appearance;
-  assert.equal(appearance.material.options.translucent, false);
-  assert.deepEqual(
-    { ...appearance.options, material: undefined },
-    {
-      aboveGround: true,
-      flat: true,
-      translucent: false,
-      material: undefined,
-    },
-  );
-  assert.deepEqual(appearance.getRenderState(), {
-    depthTest: { enabled: true },
-    depthMask: false,
-    blending: Cesium.BlendingState.ALPHA_BLEND,
-  });
-  const geometry = primitive.options.geometryInstances.geometry.options;
-  assert.equal(geometry.rectangle, rectangle);
-  assert.equal(geometry.height, 6_200);
-  assert.equal(geometry.granularity, Cesium.Math.toRadians(0.5));
   assert.equal(
-    geometry.vertexFormat,
-    Cesium.EllipsoidSurfaceAppearance.VERTEX_FORMAT,
+    Math.max(...Object.values(WEATHER_SHELL_HEIGHTS)),
+    WEATHER_SHELL_HEIGHTS.lightning,
   );
-  assert.equal(primitive.options.asynchronous, true);
-  assert.equal(primitive.options.allowPicking, false);
-  const lower = createShellSurface({
-    viewer: { scene },
-    cesium,
-    rectangle,
-    height: 5_000,
-  });
-  assert.equal(cesium.templates.size, 1, 'the template registers once');
-  assert.deepEqual(
-    scene.primitives.items.map(
-      (item) => item.options.geometryInstances.geometry.options.height,
-    ),
-    [5_000, 6_200],
-  );
-  lower.destroy();
-  surface.destroy();
-});
-
-test('a surface applies a new detail window only once its image has drawn; the same window swaps only the image', () => {
-  const cesium = createShellCesium();
-  const scene = createShellScene();
-  const surface = createShellSurface({
-    viewer: { scene },
-    cesium,
-    rectangle: Cesium.Rectangle.fromDegrees(-130, 20, -60, 55),
-    height: 6_200,
-  });
-  const [primitive] = scene.primitives.items;
-  const { uniforms } = primitive.appearance.material;
-  const render = (count) => renderShells(cesium, scene, count);
-  const image = () => ({ width: 4096, height: 2048 });
-  surface.setImage(image());
-  render();
-  assert.deepEqual(surface.getDiagnostics().detail, {
-    uploaded: false,
-    window: null,
-  });
-  const a = { west: 0.25, south: 0.5, east: 0.5, north: 0.75 };
-  const first = image();
-  surface.setDetail(first, a);
-  assert.equal(uniforms.detail, first);
-  assert.deepEqual(windowOf(primitive), NONE, 'the full-extent image covers');
-  assert.equal(scene.postRender.size, 1, 'renders until the detail has drawn');
-  render(2);
-  assert.deepEqual(windowOf(primitive), NONE);
-  render(1);
-  assert.deepEqual(windowOf(primitive), { x: 0.25, y: 0.5, z: 0.5, w: 0.75 });
-  assert.ok(uniforms.window instanceof Cesium.Cartesian4);
-  assert.deepEqual(surface.getDiagnostics().detail, {
-    uploaded: true,
-    window: a,
-  });
-  assert.equal(scene.postRender.size, 0);
-
-  // A time change in the same window: Cesium keeps drawing the previous
-  // texture until the new one is uploaded, so the window stays.
-  const applied = uniforms.window;
-  const second = image();
-  surface.setDetail(second, { ...a });
-  assert.equal(uniforms.detail, second);
-  assert.equal(uniforms.window, applied, 'only the image is written');
-  assert.equal(surface.getDiagnostics().detail.uploaded, false);
-  render();
-  assert.equal(surface.getDiagnostics().detail.uploaded, true);
-  assert.equal(uniforms.window, applied);
-  const renders = scene.renders;
-  surface.setDetail(second, { ...a });
-  assert.equal(scene.renders, renders, 'an unchanged detail costs nothing');
-  assert.equal(scene.postRender.size, 0);
-
-  // A different window empties at once and applies once its image has drawn.
-  const b = { west: 0.5, south: 0.25, east: 0.75, north: 0.5 };
-  surface.setDetail(image(), b);
-  assert.deepEqual(windowOf(primitive), NONE);
-  render(2);
-  assert.deepEqual(windowOf(primitive), NONE);
-  render(1);
-  assert.deepEqual(windowOf(primitive), { x: 0.5, y: 0.25, z: 0.75, w: 0.5 });
-
-  surface.setDetail(null);
-  assert.equal(uniforms.detail, Cesium.Material.DefaultImageId);
-  assert.deepEqual(windowOf(primitive), NONE);
-  assert.deepEqual(surface.getDiagnostics().detail, {
-    uploaded: false,
-    window: null,
-  });
-  render();
-  assert.deepEqual(
-    { ...uniforms.detailDimensions },
-    { type: 'ivec3', x: 1, y: 1 },
-  );
-  // Counted renders alone are not enough: the bound texture must be this image.
-  surface.setDetail(image(), a);
-  for (let i = 0; i < 4; i++) scene.postRender.emit();
-  assert.deepEqual(windowOf(primitive), NONE, 'still the 1×1 default');
-  render(1);
-  assert.deepEqual(windowOf(primitive), { x: 0.25, y: 0.5, z: 0.5, w: 0.75 });
-  surface.destroy();
-  surface.setDetail(image(), b);
-  assert.deepEqual(windowOf(primitive), { x: 0.25, y: 0.5, z: 0.5, w: 0.75 });
-  assert.equal(scene.postRender.size, 0);
 });
 
 test('shells rise with the camera over coarse 3D tiles, in steps, up to 60 km', () => {
@@ -304,144 +133,30 @@ test('shells rise with the camera over coarse 3D tiles, in steps, up to 60 km', 
   assert.equal(shellLift(3_000_000), 12_000);
   assert.equal(shellLift(8_000_000), 32_000);
   assert.equal(shellLift(18_500_000), 60_000);
-  const camera = { positionCartographic: { height: 1_200 } };
-  const scene = {
-    primitives: new Cesium.PrimitiveCollection(),
-    preRender: new Cesium.Event(),
-    postRender: new Cesium.Event(),
-    camera,
-    requestRender() {},
-  };
-  const surface = createShellSurface({
-    viewer: { scene },
-    cesium: Cesium,
-    rectangle: Cesium.Rectangle.fromDegrees(-130, 20, -60, 55),
-    height: 5_800,
+  let height = 1_200;
+  const preRender = new Set();
+  const lifts = [];
+  const off = followShellLift({}, (lift) => lifts.push(lift), {
+    cameraOf: () => ({ pose: () => ({ height }) }),
+    frameOf: () => ({
+      on(phase, cb) {
+        assert.equal(phase, 'preRender');
+        preRender.add(cb);
+        return () => preRender.delete(cb);
+      },
+    }),
   });
-  const primitive = scene.primitives.get(0);
-  const identity = primitive.modelMatrix;
-  scene.preRender.raiseEvent();
-  assert.equal(primitive.modelMatrix, identity, 'no lift, no new matrix');
-  camera.positionCartographic.height = 8_000_000;
-  scene.preRender.raiseEvent();
-  const radius = Cesium.Ellipsoid.WGS84.maximumRadius;
-  assert.ok(
-    Math.abs(primitive.modelMatrix[0] * radius - (radius + 32_000)) < 1e-3,
-  );
-  const lifted = primitive.modelMatrix;
-  camera.positionCartographic.height = 8_010_000;
-  scene.preRender.raiseEvent();
-  assert.equal(primitive.modelMatrix, lifted, 'the same step keeps the matrix');
-  surface.destroy();
-  assert.equal(scene.preRender.numberOfListeners, 0);
-});
-
-test('real Cesium builds the two-texture material, the opaque-pass appearance and the rectangle primitive', () => {
-  const scene = {
-    primitives: new Cesium.PrimitiveCollection(),
-    postRender: new Cesium.Event(),
-    requestRender() {},
-  };
-  const surface = createShellSurface({
-    viewer: { scene },
-    cesium: Cesium,
-    rectangle: Cesium.Rectangle.fromDegrees(-130, 20, -60, 55),
-    height: 6_600,
-  });
-  const cached = Cesium.Material._materialCache.getMaterial('WeatherFrame');
-  assert.ok(cached && !(cached instanceof Cesium.Material));
-  const primitive = scene.primitives.get(0);
-  const material = primitive.appearance.material;
-  assert.ok(primitive instanceof Cesium.Primitive);
-  assert.equal(material.type, 'WeatherFrame');
-  assert.equal(material.isTranslucent(), false);
-  assert.equal(primitive.appearance.isTranslucent(), false, 'opaque pass');
-  assert.equal(primitive.appearance.getRenderState().depthMask, false);
-  assert.equal(
-    Cesium.Appearance.prototype.getRenderState.call(primitive.appearance)
-      .depthMask,
-    true,
-    'the default opaque render state would write depth',
-  );
-  assert.deepEqual(
-    [material.uniforms.imageDimensions.x, material.uniforms.detailDimensions.x],
-    [1, 1],
-    'Cesium tracks both bound texture sizes',
-  );
-  const shader = material.shaderSource;
-  for (const declaration of [
-    /uniform sampler2D image_\d+;/,
-    /uniform sampler2D detail_\d+;/,
-    /uniform float alpha_\d+;/,
-    /uniform vec4 window_\d+;/,
-    /uniform ivec3 imageDimensions_\d+;/,
-    /uniform ivec3 detailDimensions_\d+;/,
-  ])
-    assert.match(shader, declaration);
-  assert.match(shader, /texture\(image_\d+, st\)/);
-  assert.match(shader, /texture\(detail_\d+, clamp\(dst, 0\.0, 1\.0\)\)/);
-  assert.match(shader, /lessThanEqual\(st, window_\d+\.zw\)/);
-  assert.match(shader, /step\(1\.5, float\(detailDimensions_\d+\.x\)\)/);
-  assert.match(
-    shader,
-    /material\.alpha = c\.a \* alpha_\d+ \* step\(1\.5, float\(imageDimensions_\d+\.x\)\);/,
-    'the uniform is renamed, the material field is not',
-  );
-  assert.match(shader, /float useDetail = inside \* step/, 'locals keep names');
-  const detail = { width: 4096, height: 2048 };
-  surface.setDetail(detail, { west: 0.1, south: 0.2, east: 0.3, north: 0.4 });
-  assert.equal(material.uniforms.detail, detail);
-  assert.deepEqual(
-    [material.uniforms.window.z, material.uniforms.window.w],
-    [-1, -1],
-    'no window before the image has drawn',
-  );
-  surface.setDetail(null);
-  assert.equal(material.uniforms.detail, Cesium.Material.DefaultImageId);
-  surface.setAlpha(0.4);
-  assert.equal(material.uniforms.alpha, 0.4);
-  surface.destroy();
-  assert.equal(scene.primitives.length, 0);
-  assert.equal(primitive.isDestroyed(), true);
-  assert.equal(material.isDestroyed(), true);
-  assert.equal(scene.postRender.numberOfListeners, 0);
-});
-
-test('shells draw first, in height order, regardless of add order', () => {
-  const scene = createShellScene();
-  const other = { name: 'other' };
-  scene.primitives.add(other);
-  const add = (name, height) => {
-    const primitive = { name };
-    scene.primitives.add(primitive);
-    orderWeatherShells(scene.primitives, primitive, height);
-    return primitive;
-  };
-  add('lightning', 6_600);
-  add('radar', 6_200);
-  add('wind', 5_000);
-  const later = { name: 'later' };
-  scene.primitives.add(later);
-  add('regional', 5_800);
-  assert.deepEqual(
-    scene.primitives.items.map(({ name }) => name),
-    ['wind', 'regional', 'radar', 'lightning', 'other', 'later'],
-  );
-  const primitives = new Cesium.PrimitiveCollection({
-    destroyPrimitives: false,
-  });
-  const real = (name) => ({ name, update() {}, isDestroyed: () => false });
-  const tileset = primitives.add(real('tileset'));
-  const lightning = primitives.add(real('lightning'));
-  orderWeatherShells(primitives, lightning, 6_600);
-  const radar = primitives.add(real('radar'));
-  orderWeatherShells(primitives, radar, 6_200);
-  assert.deepEqual(
-    [0, 1, 2].map((i) => primitives.get(i).name),
-    ['radar', 'lightning', 'tileset'],
-    'real Cesium collection order',
-  );
-  assert.equal(tileset.name, 'tileset');
+  const frame = () => [...preRender].forEach((cb) => cb());
+  assert.deepEqual(lifts, [0], 'told at once');
+  frame();
+  assert.deepEqual(lifts, [0], 'no change, nothing told');
+  height = 8_000_000;
+  frame();
+  height = 8_010_000;
+  frame();
+  assert.deepEqual(lifts, [0, 32_000], 'the same step is told once');
+  off();
+  assert.equal(preRender.size, 0);
 });
 
 test('first frame stages invisibly, requests renders until drawable and then commits', async () => {
@@ -567,6 +282,28 @@ for (const outcome of ['fetch', 'decode', 'dimensions', 'timeout']) {
     h.shell.clear();
   });
 }
+
+test('time on a hidden page does not count against a frame', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const listeners = new Set();
+  const documentRef = {
+    hidden: true,
+    addEventListener: (_name, fn) => listeners.add(fn),
+    removeEventListener: (_name, fn) => listeners.delete(fn),
+  };
+  const h = harness({ documentRef });
+  const shown = h.shell.setFrame(snapshot(), times[0]);
+  await flush();
+  t.mock.timers.tick(60_000);
+  assert.equal(h.shell.getDiagnostics().loading, true);
+  documentRef.hidden = false;
+  for (const listener of [...listeners]) listener();
+  t.mock.timers.tick(24_999);
+  assert.equal(h.shell.getDiagnostics().loading, true);
+  h.render();
+  assert.equal(await shown, true);
+  assert.equal(listeners.size, 0);
+});
 
 test('alpha writes the uniform and hidden hides without losing the frame', async () => {
   const h = harness();
@@ -743,12 +480,12 @@ test('prefetch warms a decoded frame without staging and cancels cleanly', async
   h.shell.clear();
 });
 
-test('infrared frames get the display transfer; radar and lightning keep their pixels', async () => {
-  for (const [product, transfer] of [
-    ['clouds-regional', true],
-    ['clouds', true],
-    ['radar', false],
-    ['lightning', false],
+test('infrared frames reach the renderer as decoded, with the cloud key as a uniform; radar and lightning get none', async () => {
+  for (const [product, amount] of [
+    ['clouds-regional', 1],
+    ['clouds', 1],
+    ['radar', 0],
+    ['lightning', 0],
   ]) {
     const h = harness({ product });
     const pending = h.shell.setFrame(snapshot(product), times[0]);
@@ -756,11 +493,10 @@ test('infrared frames get the display transfer; radar and lightning keep their p
     const image = h.material().uniforms.image;
     assert.equal(image.source, h.decoded[0], 'drawn into a canvas');
     assert.equal(h.decoded[0].closed, true);
-    assert.equal(image.pixels !== undefined, transfer, product);
-    if (transfer)
-      assert.deepEqual([...image.pixels], [194, 0, 0, 98], 'clouds only');
+    assert.equal(image.pixels, undefined, `${product}: pixels never rewritten`);
     h.render();
     assert.equal(await pending, true);
+    assert.equal(h.material().uniforms.cloudKey, amount, product);
     assert.equal(
       h.shell.getDiagnostics().height,
       WEATHER_SHELL_HEIGHTS[product],
@@ -769,20 +505,30 @@ test('infrared frames get the display transfer; radar and lightning keep their p
   }
 });
 
-test('an infrared mode change restages the same time with its own cached canvas', async () => {
+test('an infrared mode change is a uniform on the same image: no fetch, no new canvas', async () => {
   const h = harness({ product: 'clouds' });
   assert.equal(await show(h, times[0]), true);
-  const filtered = h.material().uniforms.image;
+  const image = h.material().uniforms.image;
+  assert.equal(h.material().uniforms.cloudKey, 1);
   assert.equal(await show(h, times[0]), true, 'same frame is a no-op');
   assert.equal(h.fetches.length, 1);
-  assert.equal(await show(h, times[0], { infrared: 'full' }), true);
-  const full = h.material().uniforms.image;
-  assert.notEqual(full, filtered);
-  assert.deepEqual([...full.pixels], [194, 0, 0, 200]);
-  assert.equal(h.shell.getDiagnostics().infrared, 'full');
-  assert.equal(await show(h, times[0], { infrared: 'filtered' }), true);
-  assert.equal(h.material().uniforms.image, filtered, 'cache hit');
-  assert.equal(h.fetches.length, 2);
+  const renders = h.scene.renders;
+  assert.equal(await show(h, times[0], { infrared: 0 }), true);
+  assert.equal(h.material().uniforms.image, image);
+  assert.equal(h.material().uniforms.cloudKey, 0);
+  assert.equal(h.shell.getDiagnostics().infrared, 0);
+  assert.ok(h.scene.renders > renders, 'the new strength is drawn');
+  assert.equal(await show(h, times[0], { infrared: 40 }), true);
+  assert.equal(h.material().uniforms.cloudKey, 0.4);
+  assert.equal(h.shell.getDiagnostics().infrared, 40);
+  assert.equal(await show(h, times[0], { infrared: 100 }), true);
+  assert.equal(h.material().uniforms.image, image);
+  assert.equal(h.material().uniforms.cloudKey, 1);
+  assert.equal(h.fetches.length, 1);
+  assert.equal(h.decoded.length, 1);
+  assert.equal(h.shell.getDiagnostics().cache.mosaics, 1);
+  h.primitives().forEach((p) => assert.equal(p.destroyed, false));
+  assert.equal(h.primitives().length, 1, 'never rebuilt');
   h.shell.clear();
 });
 
@@ -870,40 +616,6 @@ test('an unowned restage is joined by the next request for the same frame', asyn
 
 const footprint = (west, south, east, north) => ({ west, south, east, north });
 const box = (west, south, east, north) => ({ west, south, east, north });
-
-test('hidden frames do not count towards a pending detail window', () => {
-  const cesium = createShellCesium();
-  const scene = createShellScene();
-  const surface = createShellSurface({
-    viewer: { scene },
-    cesium,
-    rectangle: Cesium.Rectangle.fromDegrees(-130, 20, -60, 55),
-    height: 6_200,
-  });
-  const [primitive] = scene.primitives.items;
-  const render = (count) => renderShells(cesium, scene, count);
-  const image = () => ({ width: 4096, height: 2048 });
-  surface.setImage(image());
-  const a = { west: 0.25, south: 0.5, east: 0.5, north: 0.75 };
-  surface.setDetail(image(), a);
-  render();
-  assert.deepEqual(windowOf(primitive), { x: 0.25, y: 0.5, z: 0.5, w: 0.75 });
-  // A different window with a same-sized image: the dimensions alone cannot
-  // tell the textures apart, so only shown frames may count.
-  const b = { west: 0.5, south: 0.25, east: 0.75, north: 0.5 };
-  surface.setDetail(image(), b);
-  assert.deepEqual(windowOf(primitive), NONE);
-  for (let i = 0; i < 3; i++) {
-    surface.setShow(false);
-    scene.postRender.emit();
-    surface.setShow(true);
-  }
-  assert.deepEqual(windowOf(primitive), NONE, 'hidden frames counted nothing');
-  render(2);
-  assert.deepEqual(windowOf(primitive), NONE);
-  render(1);
-  assert.deepEqual(windowOf(primitive), { x: 0.5, y: 0.25, z: 0.75, w: 0.5 });
-});
 
 test('detail windows are sized from the footprint, snapped to 0.5° and clamped inside the product', () => {
   // max(2 × the longitude span, 6°) wide, half as tall.
@@ -1472,6 +1184,32 @@ test('full-extent and detail images share one byte budget; prefetch warms both',
   wide.shell.clear();
 });
 
+test('a warmed infrared frame and its detail fit any filter strength', async () => {
+  const h = harness({
+    product: 'clouds-regional',
+    camera: camera(-100, 35, -98, 36),
+  });
+  assert.equal(await show(h, times[0], { infrared: 100 }), true);
+  await flush();
+  h.render();
+  assert.equal(h.fetches.length, 2);
+  assert.equal(
+    await h.shell.prefetch(snapshot('clouds-regional'), times[1]),
+    true,
+  );
+  assert.equal(h.fetches.length, 4);
+  assert.equal(h.decoded.length, 4);
+  assert.equal(await show(h, times[1], { infrared: 40 }), true);
+  await flush();
+  h.render();
+  assert.equal(h.fetches.length, 4, 'neither image is fetched again');
+  assert.equal(h.decoded.length, 4, 'nor decoded again');
+  assert.equal(h.shell.getDiagnostics().mosaic.cached, true);
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+  assert.equal(h.material().uniforms.cloudKey, 0.4);
+  h.shell.clear();
+});
+
 test('global infrared keeps one full-extent image; detail images halve for small texture limits', async () => {
   const view = camera(-100, 35, -98, 36);
   const clouds = harness({ product: 'clouds', camera: view });
@@ -1501,4 +1239,392 @@ test('global infrared keeps one full-extent image; detail images halve for small
     enabled: true,
   });
   small.shell.clear();
+});
+
+test('a frame source supplies the full-extent and detail images, the detail through its bbox', async () => {
+  const view = camera(-100, 35, -98, 36);
+  const requests = [];
+  const supplied = [];
+  const h = harness({
+    camera: view,
+    fetchImpl: () => assert.fail('supplied images are not fetched'),
+    decodeImage: () => assert.fail('supplied images are not decoded'),
+    frameSource: {
+      getImage: async (request) => {
+        requests.push(request);
+        const image = {
+          ...request.size,
+          closed: 0,
+          close() {
+            this.closed++;
+          },
+        };
+        supplied.push(image);
+        return image;
+      },
+    },
+  });
+  const pending = h.shell.setFrame(snapshot(), times[0]);
+  await flush();
+  h.render();
+  assert.equal(await pending, true);
+  await flush();
+  assert.deepEqual(
+    requests.map(({ product, time, size, bbox }) => ({
+      product,
+      time,
+      size,
+      bbox,
+    })),
+    [
+      {
+        product: 'radar',
+        time: times[0],
+        size: { width: 4096, height: 2048 },
+        bbox: null,
+      },
+      {
+        product: 'radar',
+        time: times[0],
+        size: { width: 4096, height: 2048 },
+        bbox: box(-102, 34, -96, 37),
+      },
+    ],
+  );
+  assert.ok(supplied.every(({ closed }) => closed === 1));
+  const [shell] = h.primitives();
+  const { uniforms } = shell.appearance.material;
+  assert.equal(uniforms.image.source, supplied[0]);
+  assert.equal(uniforms.detail.source, supplied[1]);
+  h.render();
+  assert.deepEqual(windowOf(shell), windowFor(box(-102, 34, -96, 37)));
+  h.shell.clear();
+});
+
+test('cancelling a supplied frame aborts the frame source request', async () => {
+  const gate = deferred();
+  let signal;
+  const h = harness({
+    frameSource: {
+      getImage: (request) => {
+        signal = request.signal;
+        return gate.promise;
+      },
+    },
+  });
+  const abort = new AbortController();
+  const pending = h.shell.setFrame(snapshot(), times[0], {
+    signal: abort.signal,
+  });
+  await flush();
+  abort.abort();
+  assert.equal(signal.aborted, true);
+  assert.equal(await pending, false);
+  const late = {
+    width: 4096,
+    height: 2048,
+    closed: 0,
+    close() {
+      this.closed++;
+    },
+  };
+  gate.resolve(late);
+  await flush();
+  assert.equal(
+    late.closed,
+    1,
+    'a frame arriving after cancellation is released',
+  );
+  assert.equal(h.primitives().length, 0);
+  h.shell.clear();
+});
+
+const EMPTY = { width: 0, height: 0 };
+const sizeOf = ({ width, height }) => ({ width, height });
+
+test('lean: a canvas is emptied once drawn, and the next frame and its detail are all that is held', async () => {
+  const MiB = 1024 * 1024;
+  const h = harness({ lean: true, camera: camera(-100, 35, -98, 36) });
+  const pending = h.shell.setFrame(snapshot(), times[0]);
+  await flush();
+  const { uniforms } = h.material();
+  assert.equal(uniforms.image.width, 4096, 'whole until it has been read');
+  h.render();
+  assert.equal(await pending, true);
+  assert.deepEqual(sizeOf(uniforms.image), EMPTY);
+  await flush();
+  assert.equal(uniforms.detail.width, 4096);
+  h.render();
+  assert.deepEqual(sizeOf(uniforms.detail), EMPTY);
+  assert.equal(uniforms.imageDimensions.x, 4096, 'its texture still draws');
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+  assert.equal(h.shell.getDiagnostics().cache.bytes, 0);
+  assert.equal(h.scene.postRender.size, 0, 'nothing keeps asking for frames');
+
+  assert.equal(await h.shell.prefetch(snapshot(), times[1]), true);
+  assert.equal(h.shell.getDiagnostics().cache.bytes, 64 * MiB);
+  assert.equal(await show(h, times[1]), true);
+  await flush();
+  h.render();
+  assert.equal(h.fetches.length, 4, 'the warmed pair was used');
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+  assert.equal(h.shell.getDiagnostics().cache.bytes, 0);
+
+  // Warmed frames never shown do not pile up.
+  assert.equal(await h.shell.prefetch(snapshot(), times[2]), true);
+  assert.equal(await h.shell.prefetch(snapshot(), times[0]), true);
+  assert.equal(h.shell.getDiagnostics().cache.bytes, 64 * MiB);
+  h.shell.clear();
+});
+
+test('lean: going back to an earlier frame loads it again', async () => {
+  const h = harness({ lean: true });
+  for (const time of [times[0], times[1], times[0]])
+    assert.equal(await show(h, time), true);
+  assert.equal(h.fetches.length, 3);
+  assert.equal(h.material().uniforms.imageDimensions.x, 4096);
+  assert.equal(h.shell.getDiagnostics().time, times[0]);
+  h.shell.clear();
+});
+
+test('lean: a filter change and hiding keep the drawn image, with nothing loaded', async () => {
+  const h = harness({
+    lean: true,
+    product: 'clouds-regional',
+    camera: camera(-100, 35, -98, 36),
+  });
+  assert.equal(await show(h, times[0]), true);
+  await flush();
+  h.render();
+  const { uniforms } = h.material();
+  const drawn = { image: uniforms.image, detail: uniforms.detail };
+  assert.equal(await show(h, times[0], { infrared: 40 }), true);
+  assert.equal(uniforms.cloudKey, 0.4);
+  h.shell.setHidden(true);
+  h.shell.setHidden(false);
+  await flush();
+  h.render();
+  assert.equal(uniforms.image, drawn.image);
+  assert.equal(uniforms.detail, drawn.detail);
+  assert.equal(uniforms.imageDimensions.x, 4096);
+  assert.equal(h.fetches.length, 2);
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+  h.shell.clear();
+});
+
+test('lean: a new extent loads both images again; one given up keeps what is drawn', async () => {
+  const h = harness({ lean: true, camera: camera(-100, 35, -98, 36) });
+  assert.equal(await show(h, times[0]), true);
+  await flush();
+  h.render();
+  const [first] = h.primitives();
+  const drawn = { ...first.appearance.material.uniforms };
+  const wider = snapshot('radar', { bounds: { ...bounds, west: -140 } });
+
+  const controller = new AbortController();
+  const given = h.shell.setFrame(wider, times[0], {
+    signal: controller.signal,
+  });
+  await flush();
+  assert.equal(h.primitives().length, 2, 'staged');
+  controller.abort();
+  assert.equal(await given, false);
+  h.render();
+  assert.deepEqual(h.primitives(), [first]);
+  assert.equal(first.appearance.material.uniforms.image, drawn.image);
+  assert.equal(first.appearance.material.uniforms.detail, drawn.detail);
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+
+  assert.equal(await show(h, times[0]), true);
+  const pending = h.shell.setFrame(wider, times[0]);
+  await flush();
+  h.render();
+  assert.equal(await pending, true);
+  const [second] = h.primitives();
+  assert.notEqual(second, first);
+  const { uniforms } = second.appearance.material;
+  assert.deepEqual(windowOf(second), NONE, 'the full-extent image covers');
+  await flush();
+  assert.equal(uniforms.detail.width, 4096, 'loaded for the new surface');
+  h.render();
+  assert.equal(uniforms.imageDimensions.x, 4096);
+  assert.equal(uniforms.detailDimensions.x, 4096);
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+  h.shell.clear();
+});
+
+test('canvases are emptied on a device short of memory and kept on others', async () => {
+  for (const [browser, kept] of [
+    [{ touchOnly: true }, false],
+    [{ touchOnly: false, deviceMemory: 4 }, false],
+    [{ touchOnly: false, deviceMemory: 8 }, true],
+    [{ touchOnly: false }, true],
+  ]) {
+    const h = harness({ browser });
+    assert.equal(await show(h, times[0]), true);
+    assert.equal(
+      h.material().uniforms.image.width,
+      kept ? 4096 : 0,
+      JSON.stringify(browser),
+    );
+    h.shell.clear();
+  }
+});
+
+/** A surface whose geometry is still building draws nothing yet. */
+const renderBuilding = (h, building, count = 6) => {
+  building.building = true;
+  h.render(count);
+  building.building = false;
+};
+
+test('lean: an image two surfaces are given is emptied only once both have read it', async () => {
+  const h = harness({ lean: true });
+  assert.equal(await show(h, times[0]), true);
+  // The next frame commits at once, and is asked for over a new extent before
+  // it has drawn.
+  assert.equal(await h.shell.setFrame(snapshot(), times[1]), true);
+  const wider = snapshot('radar', { bounds: { ...bounds, west: -140 } });
+  const pending = h.shell.setFrame(wider, times[1]);
+  await flush();
+  const [first, second] = h.primitives();
+  const { image } = second.appearance.material.uniforms;
+  assert.equal(first.appearance.material.uniforms.image, image, 'shared');
+  renderBuilding(h, second);
+  assert.equal(image.width, 4096, 'the new surface has yet to read it');
+  h.render();
+  assert.equal(await pending, true);
+  assert.deepEqual(h.primitives(), [second]);
+  assert.equal(second.appearance.material.uniforms.imageDimensions.x, 4096);
+  assert.deepEqual(sizeOf(image), EMPTY);
+  h.shell.clear();
+});
+
+test('lean: a detail not yet drawn when hidden follows a new extent whole', async () => {
+  const h = harness({ lean: true, camera: camera(-100, 35, -98, 36) });
+  assert.equal(await show(h, times[0]), true);
+  await flush();
+  const { detail } = h.material().uniforms;
+  assert.equal(detail.width, 4096, 'given, not drawn');
+  h.shell.setHidden(true);
+  const wider = snapshot('radar', { bounds: { ...bounds, west: -140 } });
+  assert.equal(await h.shell.setFrame(wider, times[0]), true);
+  await flush();
+  const second = h.primitives().at(-1);
+  h.shell.setHidden(false);
+  await flush();
+  renderBuilding(h, second);
+  assert.notEqual(second.appearance.material.uniforms.detail.width, 0);
+  h.render(8);
+  assert.deepEqual(h.primitives(), [second]);
+  const { uniforms } = second.appearance.material;
+  assert.equal(uniforms.imageDimensions.x, 4096);
+  assert.equal(uniforms.detailDimensions.x, 4096);
+  assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+  h.shell.clear();
+});
+
+test('lean: a frame given up between its read and its draw goes back to a whole image', async () => {
+  const h = harness({ lean: true });
+  assert.equal(await show(h, times[0]), true);
+  const [first] = h.primitives();
+  const wider = snapshot('radar', { bounds: { ...bounds, west: -140 } });
+  h.shell.setHidden(true);
+  assert.equal(await h.shell.setFrame(wider, times[1]), true);
+  h.shell.setHidden(false);
+  // The same time over the drawn extent takes the image to the drawn surface.
+  const controller = new AbortController();
+  const given = h.shell.setFrame(snapshot(), times[1], {
+    signal: controller.signal,
+  });
+  await flush();
+  while (first.appearance.material._texturePaths.image?.width !== 4096)
+    h.render(1);
+  h.render(2);
+  controller.abort();
+  await given;
+  await flush();
+  h.render(8);
+  assert.equal(h.material().uniforms.imageDimensions.x, 4096);
+  assert.equal(h.scene.postRender.size, 0);
+  h.shell.clear();
+});
+
+test('lean: no order of frames, extents, views, hiding and giving up reads an emptied image', async () => {
+  for (let seed = 1; seed <= 300; seed++) {
+    let state = seed;
+    const pick = (n) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 8) % n;
+    };
+    const view = camera(-100, 35, -98, 36);
+    const h = harness({ lean: true, camera: view });
+    const extents = [0, -10, -20].map((by) =>
+      snapshot('radar', { bounds: { ...bounds, west: bounds.west + by } }),
+    );
+    let controller = new AbortController();
+    let hidden = false;
+    for (let step = 0; step < 80; step++) {
+      const at = `seed ${seed}, step ${step}`;
+      try {
+        switch (pick(9)) {
+          case 0:
+          case 1:
+            controller = new AbortController();
+            h.shell
+              .setFrame(extents[pick(3)], times[pick(3)], {
+                signal: controller.signal,
+              })
+              .catch(() => {});
+            break;
+          case 2:
+            controller.abort();
+            break;
+          case 3:
+            h.shell.setHidden((hidden = !hidden));
+            break;
+          case 4:
+            if (pick(2)) view.look(-100, 35, -98, 36);
+            else view.look(-90, 40, -88, 41);
+            break;
+          case 5:
+            void h.shell.prefetch(extents[pick(3)], times[pick(3)]);
+            break;
+          case 6: {
+            const newest = h.primitives().at(-1);
+            if (newest && !newest.ready && !pick(3))
+              newest.building = !newest.building;
+            // A browser draws no frame between a promise and its `then`.
+            await flush();
+            h.render(1);
+            break;
+          }
+          case 7:
+            await flush();
+            break;
+          default:
+            await flush();
+            h.render(1 + pick(3));
+        }
+      } catch (error) {
+        assert.fail(`${at}: ${error.message}`);
+      }
+    }
+    for (const primitive of h.primitives()) primitive.building = false;
+    h.shell.setHidden(false);
+    const last = h.shell.setFrame(extents[0], times[2]);
+    for (let i = 0; i < 4; i++) {
+      await flush();
+      h.render(6);
+    }
+    assert.equal(await last, true, `seed ${seed}`);
+    const [shell] = h.primitives();
+    const { uniforms } = shell.appearance.material;
+    assert.equal(h.primitives().length, 1, `seed ${seed}`);
+    assert.equal(uniforms.imageDimensions.x, 4096, `seed ${seed}`);
+    assert.equal(uniforms.detailDimensions.x, 4096, `seed ${seed}`);
+    assert.equal(h.shell.getDiagnostics().shell.detail.ready, true);
+    assert.equal(h.scene.postRender.size, 0, `seed ${seed}: idle at the end`);
+    h.shell.clear();
+  }
 });

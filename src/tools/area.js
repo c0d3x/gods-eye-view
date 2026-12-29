@@ -5,8 +5,8 @@
  */
 
 import { ToolError } from './catalog.js';
+import { EARTH_RADIUS_KM } from '../geoDistance.js';
 
-const EARTH_RADIUS_KM = 6371.0088;
 const MAX_RADIUS_KM = 2000;
 
 /** JSON Schema for the `area` argument. */
@@ -34,8 +34,13 @@ export const AREA_SCHEMA = Object.freeze({
 /**
  * Resolve an `area` argument to `{ label, west, south, east, north, center? }`.
  * A box whose west edge exceeds its east edge crosses the antimeridian.
+ * With `outline`, a place name the `outlines` service has a boundary for
+ * also gets it as `outline`, and `areaContains` then judges by it.
  */
-export async function resolveArea(area, { services, signal } = {}) {
+export async function resolveArea(
+  area,
+  { services, signal, outline = false } = {},
+) {
   const given = ['place', 'bbox', 'lat'].filter((key) => area?.[key] != null);
   if (given.length !== 1)
     throw new ToolError(
@@ -75,10 +80,23 @@ export async function resolveArea(area, { services, signal } = {}) {
       'invalid_arguments',
       `No place matched "${area.place}"; try a more specific name or a bbox`,
     );
+  const boundary =
+    outline && services.outlines
+      ? await services.outlines.resolve(area.place, {
+          point: place.point,
+          types: place.types,
+          // A partial match too: a geocoder that answers in English marks
+          // "Sverige" so, and the box is that place's either way.
+          found: place.englishName || place.name,
+          countryCode: place.countryCode,
+          signal,
+        })
+      : null;
   return {
     label: place.name || area.place,
     ...place.bounds,
     ...(place.point ? { point: place.point } : {}),
+    ...(boundary ? { outline: boundary } : {}),
   };
 }
 
@@ -103,6 +121,47 @@ function circleArea(lat, lon, radiusKm) {
     north: Math.min(90, lat + latSpan),
     center: { lat, lon, radiusKm },
   };
+}
+
+/** An outline by its own name; a state or province with its country. */
+const outlineName = (outline) =>
+  outline.country ? `${outline.name}, ${outline.country}` : outline.name;
+
+/**
+ * The area a count covers, in words: the outline or the box is named, so a
+ * count over a box isn't taken for a count inside the outline. `isPlace`: the
+ * area was asked for by name.
+ */
+export function countedWhere(area, isPlace) {
+  if (area.outline)
+    return `the ${area.outline.source} outline of ${outlineName(area.outline)}`;
+  return isPlace ? `a box around ${area.label}, not its outline` : area.label;
+}
+
+/** The same area as data, for a tool's `counted_over`. */
+export function countedOver(area, isPlace) {
+  if (area.outline)
+    return {
+      kind: 'place_outline',
+      // The outline's own name: the unit counted, whatever the geocoder
+      // called the place.
+      place: area.outline.name,
+      ...(area.outline.country ? { country: area.outline.country } : {}),
+      source: area.outline.source,
+      area_id: area.outline.id,
+      level: area.outline.level,
+      bbox: area.outline.bbox,
+    };
+  const bbox = [area.west, area.south, area.east, area.north];
+  if (isPlace) return { kind: 'place_box', place: area.label, bbox };
+  if (area.center)
+    return {
+      kind: 'radius',
+      lat: area.center.lat,
+      lon: area.center.lon,
+      radius_km: area.center.radiusKm,
+    };
+  return { kind: 'bbox', bbox };
 }
 
 /** JSON Schema for a single location: a place name, or lat and lon. */
@@ -205,10 +264,15 @@ export function areaCenter(area) {
   };
 }
 
-/** Whether a point lies inside a resolved area, including radius areas. */
+/**
+ * Whether a point lies inside a resolved area, including radius areas. A
+ * place with an outline is judged by the outline alone: it can reach beyond
+ * the geocoder's box (islands, exclaves).
+ */
 export function areaContains(area, point) {
   if (!Number.isFinite(point?.lat) || !Number.isFinite(point?.lon))
     return false;
+  if (area.outline) return area.outline.contains(point);
   if (point.lat < area.south || point.lat > area.north) return false;
   const inLongitude =
     area.west <= area.east
@@ -323,13 +387,30 @@ export function lineTouchesArea(coords, area) {
 
 /** Whether a point lies inside a ring of `[lon, lat]` vertices (ray casting). */
 function ringContains(ring, point) {
+  if (ring.length < 3) return false;
+  // Keep adjacent vertices on the same longitude sheet, as the edge tests do.
+  // Wrapping each vertex around the query point would split a dateline ring
+  // when queried from Greenwich and mistake its complement for its interior.
+  let previous = ring[0][0];
+  let west = previous;
+  let east = previous;
+  const vertices = ring.map(([lon, lat]) => {
+    if (Math.abs(lon - previous) > 180)
+      lon += 360 * Math.round((previous - lon) / 360);
+    previous = lon;
+    west = Math.min(west, lon);
+    east = Math.max(east, lon);
+    return [lon, lat];
+  });
+  const middle = (west + east) / 2;
+  const lon = point.lon + 360 * Math.round((middle - point.lon) / 360);
   let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
+  for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i, i += 1) {
+    const [xi, yi] = vertices[i];
+    const [xj, yj] = vertices[j];
     if (
       yi > point.lat !== yj > point.lat &&
-      point.lon < ((xj - xi) * (point.lat - yi)) / (yj - yi) + xi
+      lon < ((xj - xi) * (point.lat - yi)) / (yj - yi) + xi
     )
       inside = !inside;
   }

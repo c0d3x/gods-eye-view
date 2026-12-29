@@ -385,7 +385,11 @@ test('the guard runs right after the Host check, ahead of every route, in dev an
       const names = inHookOrder(plugins)
         .filter((plugin) => typeof plugin[hook] === 'function')
         .map((plugin) => plugin.name);
-      assert.deepEqual(names.slice(0, 2), ['host-check', GUARD], hook);
+      assert.deepEqual(
+        names.slice(0, 3),
+        ['api-response-headers', 'host-check', GUARD],
+        hook,
+      );
     }
   }
   const mounted = [];

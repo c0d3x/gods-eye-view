@@ -15,6 +15,7 @@ import { createBrowserViteConfig } from '../build/vite.js';
 import { localMcpPlugin } from '../server/mcp/plugin.js';
 import { localProviderPlugins } from '../server/providers/local.js';
 import { apiNotFoundPlugin } from '../server/standalone/api-not-found.js';
+import { googleTokenUnavailablePlugin } from '../server/standalone/google-token-unavailable.js';
 import { keySetupEndpoint } from '../server/standalone/key-setup.js';
 import { standaloneVoiceTools } from '../server/standalone/voiceTools.js';
 import { runtimeConfigFrom, runtimeConfigPlugin } from './runtimeConfig.mjs';
@@ -29,6 +30,9 @@ const APP_PORT = 4173;
  * @property {() => void} onSaved Called after Provider Settings saves a key.
  * @property {NodeJS.ProcessEnv} [env]
  * @property {number} [port]
+ * @property {string} [nominatimStorageDir] Where place-lookup answers are kept.
+ *   The provider's own default is next to the server's code, which in the app
+ *   is inside the signed bundle.
  */
 
 /**
@@ -42,13 +46,20 @@ export function appViteConfig({
   onSaved,
   env = process.env,
   port = APP_PORT,
+  nominatimStorageDir = path.join(process.cwd(), '.gev-cache', 'nominatim'),
 }) {
+  const tools = standaloneVoiceTools();
   // build/vite.js has no JSDoc for these options, and TypeScript's inference
   // from its defaults leaves out the ones without a default.
   const options = /** @type {any} */ ({
     plugins: [
-      ...localProviderPlugins({ realtime: { tools: standaloneVoiceTools() } }),
+      ...localProviderPlugins({
+        realtime: { tools },
+        gemini: { tools },
+        nominatimStorageDir,
+      }),
       localMcpPlugin(),
+      googleTokenUnavailablePlugin(),
       apiNotFoundPlugin(),
       // Before the provider routes and the /api 404, after the Host check and
       // the cross-site guard (pre plugins keep their order).

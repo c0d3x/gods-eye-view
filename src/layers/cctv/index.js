@@ -18,42 +18,109 @@ import { createHealth } from './health.js';
 import { createControls } from './controls.js';
 import { createIngestion } from './ingestion.js';
 import { createState } from './state.js';
+import { createDrawSets } from './drawSets.js';
+import { CCTV_SOURCE_METHODS } from './sourcePolicy.js';
 
-/** Construct one layer with its own scene state and supplied application services. */
-export function createCctvLayer({ services, source }) {
-  if (
-    !['getCatalog', 'getHealth', 'getFrameUrl', 'getMediaUrl'].every(
-      (key) => typeof source?.[key] === 'function',
-    )
-  )
+/** Each part's own factory, by the name `parts` replaces it under. */
+const CCTV_PART_FACTORIES = Object.freeze({
+  state: createState,
+  drawSets: createDrawSets,
+  calibration: createCalibration,
+  testing: createTesting,
+  projection: createProjection,
+  cards: createCards,
+  model: createModel,
+  ground: createGround,
+  geometry: createGeometry,
+  catalog: createCatalog,
+  frames: createFrames,
+  rendering: createRendering,
+  geometryQueue: createGeometryQueue,
+  selection: createSelection,
+  hover: createHover,
+  navigation: createNavigation,
+  presentation: createPresentation,
+  lifecycle: createLifecycle,
+  health: createHealth,
+  controls: createControls,
+  ingestion: createIngestion,
+});
+
+/**
+ * Construct one layer with its own scene state and supplied application services.
+ *
+ * The camera source supplies `getCatalog`, `getHealth`, `getFrameUrl` and
+ * `getMediaUrl`. A source may also set `framesCarryTime: true` when each
+ * response from its frame URLs carries the frame's capture time, in
+ * milliseconds since the epoch, in the `X-CCTV-Frame-Time` header: the
+ * camera's card in Context, its bigger view and the docked view then fetch
+ * or show the frame with that time. Frames from another origin need the
+ * header listed in `Access-Control-Expose-Headers`. A frame without the
+ * header shows no time.
+ *
+ * `parts` replaces parts by name (`catalog`, `lifecycle`, `rendering`…): each
+ * replacement is called with the layer's context in place of the part's own
+ * factory, which it may call and extend; `state` is called with `{ services }`,
+ * as its own factory is. A replacement returns its part, an object.
+ */
+export function createCctvLayer({
+  services,
+  source,
+  presentation = null,
+  parts: given = null,
+}) {
+  const replacements = given ?? {};
+  if (!CCTV_SOURCE_METHODS.every((key) => typeof source?.[key] === 'function'))
     throw new TypeError('A camera source is required');
-  const state = createState({ services });
+  for (const [name, factory] of Object.entries(replacements)) {
+    if (!Object.hasOwn(CCTV_PART_FACTORIES, name))
+      throw new TypeError(`Unknown camera layer part: ${name}`);
+    if (typeof factory !== 'function')
+      throw new TypeError(`Camera layer part ${name} must be a function`);
+  }
+  // A part the caller replaces is built by its factory, on the same context
+  // and in the same order; it may call Core's factory and change what it returns.
+  const factoryOf = (name) =>
+    Object.hasOwn(replacements, name)
+      ? replacements[name]
+      : CCTV_PART_FACTORIES[name];
+  // A replacement's part is checked; the layer's own factories return theirs.
+  const make = (name, args) => {
+    const replaced = Object.hasOwn(replacements, name);
+    const part = factoryOf(name)(args);
+    if (replaced && (part === null || typeof part !== 'object'))
+      throw new TypeError(`Camera layer part ${name} returned no part`);
+    return part;
+  };
+  const build = (name) => make(name, context);
+  const state = make('state', { services });
   const parts = {};
-  const context = { state, services, parts, source };
-  parts.calibration = createCalibration(context);
-  parts.testing = createTesting(context);
-  parts.projection = createProjection(context);
-  parts.cards = createCards(context);
-  parts.model = createModel(context);
-  parts.ground = createGround(context);
-  parts.geometry = createGeometry(context);
-  parts.catalog = createCatalog(context);
-  parts.frames = createFrames(context);
-  parts.rendering = createRendering(context);
-  parts.geometryQueue = createGeometryQueue(context);
-  parts.selection = createSelection(context);
-  parts.hover = createHover(context);
-  parts.navigation = createNavigation(context);
-  parts.presentation = createPresentation(context);
-  parts.lifecycle = createLifecycle(context);
-  parts.health = createHealth(context);
-  parts.controls = createControls(context);
-  parts.ingestion = createIngestion(context);
+  const context = { state, services, parts, source, presentation };
+  parts.drawSets = build('drawSets');
+  parts.calibration = build('calibration');
+  parts.testing = build('testing');
+  parts.projection = build('projection');
+  parts.cards = build('cards');
+  parts.model = build('model');
+  parts.ground = build('ground');
+  parts.geometry = build('geometry');
+  parts.catalog = build('catalog');
+  parts.frames = build('frames');
+  parts.rendering = build('rendering');
+  parts.geometryQueue = build('geometryQueue');
+  parts.selection = build('selection');
+  parts.hover = build('hover');
+  parts.navigation = build('navigation');
+  parts.presentation = build('presentation');
+  parts.lifecycle = build('lifecycle');
+  parts.health = build('health');
+  parts.controls = build('controls');
+  parts.ingestion = build('ingestion');
   return Object.assign(
     {},
     parts.controls.methods,
     parts.lifecycle.methods,
-    parts.ingestion?.methods,
+    parts.ingestion.methods,
     {
       calibrationPatchMovesAnchor:
         parts.calibration.calibrationPatchMovesAnchor,
@@ -63,6 +130,7 @@ export function createCctvLayer({ services, source }) {
       _setCctvOverlayHostForTest: parts.testing._setCctvOverlayHostForTest,
       createCctvProjectionOverlayEntry:
         parts.projection.createCctvProjectionOverlayEntry,
+      setVideoConsumer: parts.projection.setVideoConsumer,
       getActiveVideoElement: parts.projection.getActiveVideoElement,
       setCctvCardPresentationOptions:
         parts.cards.setCctvCardPresentationOptions,
@@ -73,6 +141,7 @@ export function createCctvLayer({ services, source }) {
       deriveCalBadge: parts.calibration.deriveCalBadge,
       computeFrustumGeometry: parts.geometry.computeFrustumGeometry,
       activationProbeClampRange: parts.geometry.activationProbeClampRange,
+      flatGroundAxisDistance: parts.geometry.flatGroundAxisDistance,
       frameSignatureFromPixels: parts.frames.frameSignatureFromPixels,
       _createCctvProjectionPlaneForTest:
         parts.testing._createCctvProjectionPlaneForTest,
@@ -91,6 +160,9 @@ export function createCctvLayer({ services, source }) {
       processGeometryBatch: parts.geometryQueue.processGeometryBatch,
       hideCctvRecordVisuals: parts.rendering.hideCctvRecordVisuals,
       refreshCoverageStyles: parts.rendering.refreshCoverageStyles,
+      refreshHorizonCulling: parts.rendering.refreshHorizonCulling,
+      _viewRecordIdsForTest: () =>
+        state._viewRecords.map((record) => record.camera.id),
       clearProbeClampOnDeactivation:
         parts.geometry.clearProbeClampOnDeactivation,
       cctvRecordNeedsActivation: parts.model.cctvRecordNeedsActivation,
@@ -107,14 +179,19 @@ export function createCctvLayer({ services, source }) {
       _extractPickedCameraIdForTest:
         parts.testing._extractPickedCameraIdForTest,
       _setCctvCoverageStateForTest: parts.testing._setCctvCoverageStateForTest,
+      _cctvIconsForTest: parts.testing._cctvIconsForTest,
+      _cctvDrawnForTest: parts.testing._cctvDrawnForTest,
       focusCctvRecord: parts.navigation.focusCctvRecord,
       maybeAutoHop: parts.navigation.maybeAutoHop,
+      setPreviewedCamera: parts.navigation.setPreviewedCamera,
+      openingCameraId: parts.navigation.openingCameraId,
+      reopenNearestCamera: parts.navigation.reopenNearestCamera,
       cctvCycleIndex: parts.navigation.cctvCycleIndex,
+      hasCamerasNear: parts.lifecycle.hasCamerasNear,
     },
   );
 }
 export {
-  CCTV_CALIBRATION_STORAGE_KEY_V1,
   CCTV_CALIBRATION_STORAGE_KEY_V2,
   FRUSTUM_GROUND_CLEARANCE_M,
   CCTV_FOCUS_RESULT,
