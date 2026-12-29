@@ -36,6 +36,7 @@
 import fs from 'node:fs';
 import puppeteer from 'puppeteer';
 import { respondToPlanespotters } from './qa-photo-stub.mjs';
+import { isOutsideConsoleError, isOutsideFailure, respondToTerrainHeights, routeSurfaceHeights } from './qa-nightly-stubs.mjs';
 import { arrivalAngleViolated, arrivalRotationPassed } from '../src/tooling/trackArrivalObservation.mjs';
 import { aircraftModelSpec } from '../src/data/fleetModels.js';
 import { ensureGeoidReady, geoidHeight } from '../src/data/geoid.js';
@@ -215,11 +216,13 @@ async function main() {
 
   const consoleErrors = [];
   const failedResponses = [];
+  const outsideFailures = []; // live feeds that were down: reported, not judged
   const sawLog = { detection: false, readout: false };
 
   try {
     const page = await browser.newPage();
   await page.evaluateOnNewDocument((base) => { window.__gevQaSourceBase = base; }, SOURCE_BASE);
+    await routeSurfaceHeights(page, SOURCE_BASE);
     // What the camera follows, read through the app's follow service
     // (data/followed.js) rather than Cesium's `trackedEntity`: the follow
     // camera runs through the renderer's camera port, whose Cesium adapter
@@ -337,6 +340,7 @@ async function main() {
       }
       // Aircraft photo lookups never reach the third party: no photos.
       if (respondToPlanespotters(request)) return;
+      if (respondToTerrainHeights(request, APP_ORIGIN)) return;
       if (url.origin === APP_ORIGIN && url.pathname === '/api/openai/hud-summary') {
         request.respond({
           status: 200,
@@ -369,16 +373,17 @@ async function main() {
         // errors (TypeError, unhandled rejection, etc.) are still captured.
         const isBenign404 = /Failed to load resource.*404/i.test(text);
         const sourceUrl = msg.location()?.url || '';
-        if (!isBenign404) consoleErrors.push(sourceUrl ? `${text} [${sourceUrl}]` : text);
+        if (!isBenign404 && !isOutsideConsoleError(text, sourceUrl, APP_ORIGIN)) consoleErrors.push(sourceUrl ? `${text} [${sourceUrl}]` : text);
       }
       // Surface a trace for debugging, but keep it quiet.
       if (process.env.GEV_TEST_VERBOSE) console.log(`    [page:${type}] ${text}`);
     });
     page.on('pageerror', (err) => consoleErrors.push(`pageerror: ${err.message}`));
     page.on('response', (response) => {
-      if (response.status() >= 500) {
-        failedResponses.push(`HTTP ${response.status()} ${response.url()}`);
-      }
+      if (response.status() < 500) return;
+      const failure = `HTTP ${response.status()} ${response.url()}`;
+      if (isOutsideFailure(response.url(), response.status(), APP_ORIGIN)) outsideFailures.push(failure);
+      else failedResponses.push(failure);
     });
 
     // ---- Install the synthetic-fetch shim BEFORE any app code runs ----------
@@ -2231,10 +2236,10 @@ async function main() {
     // ============================================================
     // CHANGE 2b (2026-07-02): honest readout. While the TRACKED plane is in
     // its missed-poll grace (rendered but absent from the latest poll), the
-    // tracked label/readout must carry the "· STALE" cue — and drop it the
-    // moment the plane reappears in the feed.
+    // tracked card's status chip must say how old its last report is ("5S
+    // AGO") — and drop it the moment the plane reappears in the feed.
     // ============================================================
-    console.log('\nChange 2b — tracked readout STALE cue during missed-poll grace');
+    console.log('\nChange 2b — tracked readout report age during missed-poll grace');
     const staleCheck = await evalPage(async () => {
       const v = window.__godsEyeView.viewer;
       const fl = window.__godsEyeView.dataManager.layers.get('flights').module;
@@ -2246,7 +2251,7 @@ async function main() {
         // the native read stays as a fallback so this probe still fails
         // loudly if BOTH surfaces are ever absent.
         const model = ent.labelModel;
-        if (model) return [model.title, ...(model.details || [])].filter(Boolean).join('\n');
+        if (model) return [model.title, model.status, ...(model.details || [])].filter(Boolean).join('\n');
         const label = ent.entity?.label;
         if (!label || !label.text) return null;
         const t = label.text;
@@ -2267,13 +2272,15 @@ async function main() {
       fl.stopTracking(); // leave nothing tracked
       return { freshLabel, staleLabel, recoveredLabel };
     });
-    record('stale-readout: tracked label carries STALE cue during grace',
-      !!staleCheck.staleLabel && staleCheck.staleLabel.includes('STALE')
-        && !!staleCheck.freshLabel && !staleCheck.freshLabel.includes('STALE'),
-      `fresh="${staleCheck.freshLabel && staleCheck.freshLabel.split('\n')[0]}" stale="${staleCheck.staleLabel && staleCheck.staleLabel.split('\n')[0]}"`);
-    record('stale-readout: STALE cue clears when the plane reappears',
-      !!staleCheck.recoveredLabel && !staleCheck.recoveredLabel.includes('STALE'),
-      `recovered="${staleCheck.recoveredLabel && staleCheck.recoveredLabel.split('\n')[0]}"`);
+    const REPORT_AGE = /^\d+[SMHD] AGO$/m;
+    const oneLine = (label) => label && label.split('\n').join(' / ');
+    record('stale-readout: tracked label carries the report age during grace',
+      REPORT_AGE.test(staleCheck.staleLabel ?? '')
+        && !!staleCheck.freshLabel && !REPORT_AGE.test(staleCheck.freshLabel),
+      `fresh="${oneLine(staleCheck.freshLabel)}" stale="${oneLine(staleCheck.staleLabel)}"`);
+    record('stale-readout: the report age clears when the plane reappears',
+      !!staleCheck.recoveredLabel && !REPORT_AGE.test(staleCheck.recoveredLabel),
+      `recovered="${oneLine(staleCheck.recoveredLabel)}"`);
 
     // ============================================================
     // CHANGE 3 (2026-07-03): ground traffic is a FEATURE. Present-but-
@@ -4577,6 +4584,7 @@ async function main() {
       consoleErrors.length
         ? `${consoleErrors.length}: ${consoleErrors.slice(-3).join(' | ')}`
         : 'clean');
+    if (outsideFailures.length) console.log(`  Outside servers failed ${outsideFailures.length} time(s): ${[...new Set(outsideFailures)].slice(0, 5).join(' | ')}`);
     record('no HTTP 5xx responses across the FULL run', failedResponses.length === 0,
       failedResponses.length
         ? `${failedResponses.length}: ${failedResponses.slice(-3).join(' | ')}`

@@ -37,3 +37,6 @@ application
     });
     loaderStatus.style.color = '#ff4444';
   });
+
+// For the QA harnesses that drive startup and teardown.
+export { application };

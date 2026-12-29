@@ -125,3 +125,27 @@ test('the voice-context checks wait for voice instead of skipping', () => {
     /if \(!voiceLoaded\) \{\s+record\('voice-context: click-selected aircraft answers scope:selected', false,/,
   );
 });
+
+test('the application harness gets the application from its entry', () => {
+  // Upstream dropped this export as unused; only the harness reads it.
+  assert.match(read('src/main.js'), /^export \{ application \};$/m);
+  assert.match(
+    read('scripts/qa-application.mjs'),
+    /const application = await \(await import\(entry\.src\)\)\.application;/,
+  );
+});
+
+test('the nightly does not depend on outside servers', () => {
+  const track = read('scripts/track-regression.mjs');
+  assert.match(track, /await routeSurfaceHeights\(page, SOURCE_BASE\);/);
+  assert.match(track, /respondToTerrainHeights\(request, APP_ORIGIN\)/);
+  assert.match(track, /!isOutsideConsoleError\(text, sourceUrl, APP_ORIGIN\)/);
+  assert.match(
+    track,
+    /isOutsideFailure\(response\.url\(\), response\.status\(\), APP_ORIGIN\)/,
+  );
+  assert.match(
+    read('scripts/qa-firstrun.mjs'),
+    /!isOutsideConsoleError\(text, message\.location\(\)\?\.url \?\? '', APP_URL\)/,
+  );
+});

@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer';
+import { isOutsideConsoleError } from './qa-nightly-stubs.mjs';
 
 const args = process.argv.slice(2);
 const getOpt = (flag, fallback) => {
@@ -242,17 +243,16 @@ async function runArbitrationSection(page, { shots, consoleErrors }) {
     await sleep(200);
 
     // ── Blocker repro: a surface that takes the screen with NO class ────────
-    // The attribution lightbox is full-screen at z-index 200 against the card's
-    // 175 and announces itself with nothing at all. The card keeps its box, so a
+    // The attribution list is a modal dialog in the top layer, above the card,
+    // and announces itself with nothing at all. The card keeps its box, so a
     // getClientRects()-only check called it visible: ESC dismissed a launcher
-    // the visitor could not see, and burned the session flag, behind a lightbox
-    // that binds no ESC of its own and therefore stayed open.
+    // the visitor could not reach, and burned the session flag, behind a dialog
+    // that stayed open.
     const lightboxState = () => page.evaluate(() => {
-      const overlay = document.querySelector('.cesium-credit-lightbox-overlay');
+      const dialog = document.querySelector('#gev-credits-panel');
       return {
-        present: !!overlay,
-        shown: !!overlay && getComputedStyle(overlay).display !== 'none',
-        z: overlay ? getComputedStyle(overlay).zIndex : null,
+        shown: !!dialog && dialog.getClientRects().length > 0,
+        modal: !!dialog?.matches(':modal'),
       };
     });
 
@@ -260,17 +260,15 @@ async function runArbitrationSection(page, { shots, consoleErrors }) {
     const beforeLightbox = await launcherState();
     record('the launcher is up before the attribution lightbox opens', beforeLightbox.onScreen);
 
-    const linkClicked = await page.evaluate(() => {
-      const link = document.querySelector('#cesium-credits .cesium-credit-expand-link');
-      link?.click();
-      return !!link;
-    });
+    // A real click, so the button has the focus that closing must give back.
+    const linkClicked = await page.click('#gev-credits .gev-credits-expand')
+      .then(() => true, () => false);
     await sleep(300);
     const lightboxUp = await lightboxState();
     record(
-      'the real "Data attribution" lightbox opens above the card',
-      linkClicked && lightboxUp.shown && lightboxUp.z === '200',
-      `link=${linkClicked} shown=${lightboxUp.shown} z-index=${lightboxUp.z} vs the launcher's 175`,
+      'the real "Data attribution" dialog opens above the card',
+      linkClicked && lightboxUp.shown && lightboxUp.modal,
+      `link=${linkClicked} shown=${lightboxUp.shown} modal=${lightboxUp.modal} (the top layer is above any z-index)`,
     );
     const buried = await launcherState();
     record(
@@ -302,7 +300,7 @@ async function runArbitrationSection(page, { shots, consoleErrors }) {
     // The attribution keyboard handler closes the overlay and restores focus.
     // A second Escape belongs to the now-uncovered launcher.
     const attributionFocusRestored = await page.evaluate(() => (
-      document.activeElement === document.querySelector('#cesium-credits .cesium-credit-expand-link')
+      document.activeElement === document.querySelector('#gev-credits .gev-credits-expand')
     ));
     record('closing attribution restores its disclosure focus', attributionFocusRestored);
     await sleep(300);
@@ -428,7 +426,8 @@ async function main() {
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
       const text = message.text();
-      if (!/Failed to load resource.*(404|429|503)/i.test(text)) consoleErrors.push(text);
+      if (/Failed to load resource.*(404|429|503)/i.test(text)) return;
+      if (!isOutsideConsoleError(text, message.location()?.url ?? '', APP_URL)) consoleErrors.push(text);
     });
     page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
     if (TEETH) {

@@ -35,7 +35,7 @@ try {
     const entry = [...document.scripts].find((script) =>
       /\/src\/main\.js(?:\?|$)/.test(script.src),
     );
-    const { application } = await import(entry.src);
+    const application = await (await import(entry.src)).application;
     window.__qaApplication = application;
     const app = window.__godsEyeView;
     window.__qaComponents = app;
@@ -56,7 +56,7 @@ try {
       layers: app.dataManager.layers.size,
       annotationCount: annotation.drawn,
       viewerAlive: !app.viewer.isDestroyed(),
-      credits: Boolean(document.querySelector('#cesium-credits')),
+      credits: Boolean(document.querySelector('#gev-credits')),
     };
   });
   assert.equal(before.status, 'ready');
@@ -94,7 +94,7 @@ try {
         !window.__godsEyeView &&
         !window.__gevVoiceCommands &&
         !window.__gevAnnotations,
-      creditsRemoved: !document.querySelector('#cesium-credits'),
+      creditsRemoved: !document.querySelector('#gev-credits'),
       welcomeHidden: !document.querySelector('#first-run-launcher.visible'),
       settingsRemoved: !document.querySelector('#key-setup'),
     };
