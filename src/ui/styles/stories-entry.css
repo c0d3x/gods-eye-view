@@ -178,7 +178,9 @@
 /* GEV: the Stories entry sits in GEV's top-right row. */
 #gev-stories .gs-entry {
   position: fixed;
-  z-index: 1200;
+  /* Level with the corner row beside it (locale-picker.css): below the phone
+     sheets (155), the first-run backdrop (174) and Provider Settings (190). */
+  z-index: 150;
   height: 36px;
   font: 600 11px var(--font-mono);
   letter-spacing: 0.1em;

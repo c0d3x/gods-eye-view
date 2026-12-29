@@ -601,6 +601,34 @@ async function main() {
       );
       record(`checkbox, CTA, and Keyhole hero stay visible at ${vp.width}x${vp.height}`,
         !!box?.checkboxOnScreen && !!box?.primaryOnScreen && !!box?.heroVisible);
+      // The backdrop lets clicks through, so a hit test only sees it while it is
+      // made to catch them. A control drawn above it stays bright beside the card.
+      const above = await page.evaluate((sel) => {
+        const card = document.querySelector(sel);
+        const backdrop = document.querySelector('.first-run-backdrop');
+        if (!card || !backdrop) return null;
+        const outsiders = (rect, inside) => {
+          // 6 px in, a point clears the edge and the card's rounded corners.
+          const names = new Set();
+          for (let y = rect.top + 6; y <= rect.bottom - 6; y += 12) {
+            for (let x = rect.left + 6; x <= rect.right - 6; x += 12) {
+              const hit = document.elementFromPoint(x, y);
+              if (hit && !inside(hit)) names.add(hit.closest('[id]')?.id || hit.tagName);
+            }
+          }
+          return [...names];
+        };
+        const overCard = outsiders(card.getBoundingClientRect(), (hit) => card.contains(hit));
+        backdrop.style.pointerEvents = 'auto';
+        const overBackdrop = outsiders(backdrop.getBoundingClientRect(),
+          (hit) => hit === backdrop || card.contains(hit));
+        backdrop.style.pointerEvents = '';
+        return { overCard, overBackdrop };
+      }, LAUNCHER);
+      record(`nothing is drawn over the card at ${vp.width}x${vp.height}`,
+        above?.overCard.length === 0, above ? above.overCard.join(', ') || 'clear' : 'absent');
+      record(`every control sits behind the backdrop at ${vp.width}x${vp.height}`,
+        above?.overBackdrop.length === 0, above ? above.overBackdrop.join(', ') || 'clear' : 'absent');
       await sleep(250);
       shots.push(await shoot(page, `launcher-${vp.name}`));
     }

@@ -190,6 +190,12 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 
 ### Fixed
 
+- The Stories button no longer sits on top of the welcome card, Provider
+  Settings or, on a phone, an open Layers, Context or More sheet, where it
+  covered the Layers sheet's collapse button in landscape. It is dimmed or
+  covered with the buttons beside it, and the first-run QA checks that nothing
+  is drawn over the welcome card or its backdrop.
+
 - Cockpit's altitude readout for a military aircraft shows the altitude the
   aircraft reports, as it does for a civil one, instead of the height the
   globe draws it at.
