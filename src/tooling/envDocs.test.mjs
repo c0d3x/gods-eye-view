@@ -34,6 +34,7 @@ const ALLOWED = new Map([
   ['LOCALAPPDATA', 'the Windows folder for application data'],
   ['NODE_OPTIONS', "Node's own; test helpers clear it for a child process"],
   ['NODE_TEST_CONTEXT', "the test runner's own, cleared the same way"],
+  ['NODE_V8_COVERAGE', "Node's own; coverage runs clear it for children"],
   ['DETECTION_GOLDEN_LAG', 'set by a test for the child it starts'],
   ['LEASED_CATALOG', 'set by a test for the child it starts'],
   ['LEASED_CATALOG_LOG', 'set by a test for the child it starts'],
