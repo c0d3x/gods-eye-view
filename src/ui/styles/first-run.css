@@ -131,6 +131,8 @@
 .first-run-choices {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  /* Rows keep their height, so a short card scrolls the list, not squash it. */
+  grid-auto-rows: max-content;
   gap: 0.9rem;
   margin-top: 0.85rem;
   /* The one part of the card allowed to scroll when the viewport is too short.
@@ -939,9 +941,15 @@ body.scene-playback-mode .first-run-backdrop {
   }
 
   body.mobile-shell #first-run-launcher {
+    top: auto;
     bottom: calc(5.8rem + env(safe-area-inset-bottom, 0px));
     max-height: calc(100vh - 6.55rem - env(safe-area-inset-bottom, 0px));
     max-height: calc(100dvh - 6.55rem - env(safe-area-inset-bottom, 0px));
+    transform: translate(-50%, 0.8rem) scale(0.985);
+  }
+
+  body.mobile-shell #first-run-launcher.visible {
+    transform: translate(-50%, 0) scale(1);
   }
 }
 
