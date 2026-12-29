@@ -34,6 +34,12 @@ export function unitTestFlags({ timeoutMs = UNIT_TEST_TIMEOUT_MS } = {}) {
 /** Where `--coverage` writes lcov.info. */
 export const COVERAGE_DIRECTORY = 'coverage';
 
+/** Flags that measure coverage, of the test files' own processes only. */
+export const COVERAGE_FLAGS = Object.freeze([
+  '--experimental-test-coverage',
+  `--import=${new URL('./ownCoverageOnly.mjs', import.meta.url).href}`,
+]);
+
 /** The reporter that lists queued tests that never finished. */
 export const UNFINISHED_TESTS_REPORTER = new URL(
   './unfinishedTestsReporter.mjs',
@@ -121,7 +127,7 @@ export function runTestsChecked(args, { coverage = false } = {}) {
   if (coverage) mkdirSync(COVERAGE_DIRECTORY, { recursive: true });
   return runCheckedTests((summaryFile) => [
     ...unitTestFlags(),
-    ...(coverage ? ['--experimental-test-coverage'] : []),
+    ...(coverage ? COVERAGE_FLAGS : []),
     ...reporterFlags(summaryFile, { coverage }),
     ...args,
   ]).status;

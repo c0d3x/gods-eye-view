@@ -13,6 +13,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  COVERAGE_FLAGS,
   reporterFlags,
   runCheckedTests,
   takeCoverageOption,
@@ -135,6 +136,47 @@ test('a hung test fails at its deadline', () => {
       Date.now() - started < 15_000,
       'it failed at the deadline, not at the guard',
     );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a coverage run measures the test file, and nothing it starts', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'gev-coverage-'));
+  try {
+    writeFileSync(
+      path.join(directory, 'covered.mjs'),
+      'export const covered = () => 1;\n',
+    );
+    const file = path.join(directory, 'spawns.test.mjs');
+    writeFileSync(
+      file,
+      [
+        "import assert from 'node:assert/strict';",
+        "import { spawnSync } from 'node:child_process';",
+        "import { test } from 'node:test';",
+        "import { covered } from './covered.mjs';",
+        "const show = 'process.stdout.write(String(process.env.NODE_V8_COVERAGE))';",
+        "test('a child does not record', () => {",
+        '  covered();',
+        '  for (const env of [undefined, { ...process.env }]) {',
+        "    const child = spawnSync(process.execPath, ['-e', show], { encoding: 'utf8', env });",
+        "    assert.equal(child.stdout, 'undefined');",
+        '  }',
+        '});',
+        '',
+      ].join('\n'),
+    );
+    const env = nestedTestEnv();
+    delete env.NODE_V8_COVERAGE;
+    const result = spawnSync(
+      process.execPath,
+      [...COVERAGE_FLAGS, '--test', '--test-reporter=lcov', file],
+      { cwd: directory, encoding: 'utf8', env, timeout: 30_000 },
+    );
+    const output = `${result.stdout}${result.stderr}`;
+    assert.equal(result.status, 0, output);
+    assert.match(result.stdout, /SF:.*covered\.mjs/, 'the file is measured');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
