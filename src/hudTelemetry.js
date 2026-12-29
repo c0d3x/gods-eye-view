@@ -354,6 +354,7 @@ function fitTargetLabel(raw, cleanName, budget) {
   const maxChars = Math.max(1, budget);
   if (cleanName.length <= maxChars) return cleanName;
   const firstSegment = String(raw || '')
+    .slice(0, 256)
     .split(/[·\n]/)[0]
     .trim();
   const withoutParens = firstSegment.replace(/\s*\([^)]*\)/g, '').trim();

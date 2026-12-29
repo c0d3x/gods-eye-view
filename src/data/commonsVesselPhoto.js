@@ -263,7 +263,7 @@ const ENTITIES = {
 /** HTML as plain text: tags dropped, entities decoded, spaces collapsed. */
 export function plainText(html) {
   return text(html)
-    .replace(/<[^>]*>/g, ' ')
+    .replace(/<[^<>]*>/g, ' ')
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, name) => {
       if (name[0] !== '#') return ENTITIES[name.toLowerCase()] ?? all;
       const hex = name[1] === 'x' || name[1] === 'X';

@@ -107,7 +107,7 @@ export function splitLink(credit) {
  *   text around it is named by its title or alt text.
  */
 export function creditFromMarkup(html) {
-  const markup = String(html ?? '');
+  const markup = String(html ?? '').slice(0, 5_000);
   const anchor = ANCHOR.exec(markup)?.[0];
   const image = IMAGE.exec(markup)?.[0];
   let text = decode(

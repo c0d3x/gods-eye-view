@@ -254,7 +254,7 @@ export function buildTfrSnapshot(list, collection, details = new Map()) {
       place:
         text(
           text(properties.TITLE)?.replace(
-            /,?\s*(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,.*$/s,
+            /,?(?<!\s)\s*(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,.*$/s,
             '',
           ),
         ) ?? text(properties.STATE),

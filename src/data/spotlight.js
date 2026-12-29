@@ -335,7 +335,7 @@ const QUERY_LEAD_NOISE =
 const QUERY_VEHICLE_TAIL =
   /(?:\s+(?:flights?|planes?|aircraft|jets?|airliners?))+$/;
 const QUERY_CARRIER_TAIL =
-  /(?:\s+(?:airlines?|airline|air\s+lines?|airways?))+$/;
+  /(?:\s+(?:airlines?|air\s+lines?|airways?))+$/;
 
 function lookupAirlineEntry(queryText) {
   if (typeof queryText !== 'string') return null;

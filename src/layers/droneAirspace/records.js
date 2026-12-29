@@ -22,7 +22,9 @@ const textOrNull = (value) => {
 const timesOfUseOrNull = (value) =>
   textOrNull(
     typeof value === 'string'
-      ? value.replace(/\s*;?\s*%\s*/g, '; ').replace(/^[;\s]+|[;\s]+$/g, '')
+      ? value
+          .replace(/(?:(?<!\s)\s+)?(?:;\s*)?%\s*/g, '; ')
+          .replace(/^[;\s]+|(?<![;\s])[;\s]+$/g, '')
       : value,
   );
 

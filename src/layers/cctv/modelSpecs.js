@@ -400,7 +400,7 @@ function normalize(value) {
 function words(value) {
   return normalize(value)
     .split(' ')
-    .map((raw) => raw.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''))
+    .map((raw) => raw.replace(/^[^a-z0-9]+|(?<![^a-z0-9])[^a-z0-9]+$/g, ''))
     .filter(Boolean);
 }
 
