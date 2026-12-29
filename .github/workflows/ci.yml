@@ -287,7 +287,7 @@ jobs:
       # Windows' own tools; every other job skips it. The deadline matches
       # scripts/run-unit-tests.mjs.
       - name: Run focused onboarding tests
-        run: node --test --test-timeout=60000 src/tooling/setupDoctor.test.mjs src/tooling/pinokioEnvironment.test.mjs src/tooling/pinokioPreflight.test.mjs src/tooling/pinokioLauncherContract.test.mjs server/standalone/keySetupHardening.test.mjs src/mapStartup.test.mjs src/hudSummaryResponse.test.mjs server/providers/openai/codexOauthRealtime.test.mjs src/tooling/nominatimOutlineRoute.test.mjs
+        run: node --test --test-timeout=180000 src/tooling/setupDoctor.test.mjs src/tooling/pinokioEnvironment.test.mjs src/tooling/pinokioPreflight.test.mjs src/tooling/pinokioLauncherContract.test.mjs server/standalone/keySetupHardening.test.mjs src/mapStartup.test.mjs src/hudSummaryResponse.test.mjs server/providers/openai/codexOauthRealtime.test.mjs src/tooling/nominatimOutlineRoute.test.mjs
 
       - name: Build production bundle
         run: pnpm run build

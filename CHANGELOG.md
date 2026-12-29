@@ -236,7 +236,7 @@ behavior, see [`docs/CURRENT-STATE.md`](docs/CURRENT-STATE.md).
 
 - The unit-test runner fails a run in which a test file stopped early, which
   Node counts as passing with only the tests it reached. It also gives every
-  test a 60-second deadline and runs the tests under `server/` too.
+  test a three-minute deadline and runs the tests under `server/` too.
 
 - Rain radar, satellite clouds and lightning no longer show "Frame
   unavailable; previous observation retained" after the tab has been in the

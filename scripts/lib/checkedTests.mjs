@@ -15,10 +15,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 /**
- * Per-test deadline. The slowest test takes a few seconds, so this is generous
- * even on a slow runner; a hung test fails here instead of holding the job.
+ * Per-test deadline. A hung test fails here instead of holding the job.
+ * Upstream's slowest, the detection goldens, takes 20 s on a laptop and over
+ * a minute on CI's runners.
  */
-export const UNIT_TEST_TIMEOUT_MS = 60_000;
+export const UNIT_TEST_TIMEOUT_MS = 180_000;
 
 /**
  * Flags every unit-test run passes: the per-test deadline. Not
